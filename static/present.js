@@ -118,7 +118,7 @@ function caption(step){
 function render(){
  const step=P.steps[P.i]||{kind:'title'};
  top.innerHTML=`<span class="exh">${P.exhibit?`Exhibit ${E(P.exhibit)}`:'Court presentation'}</span><span class="nm">${E(caseName()||'')}${caseRef()?` · ${E(caseRef())}`:''}</span>
-  <span class="cav">Lead, not evidence</span><label class="ltog" title="Heuristic leads (peel chains, inferred swaps, heuristic bridge / swapper hops, inferred deposit addresses) are hidden by default"><input type="checkbox" id="pr-leads" ${P.showLeads?'checked':''} onchange="ctPresentLeads(this.checked)"> Show leads${leadTotal()?` (${leadTotal()})`:''}</label><button class="btn sm" onclick="ctPresentList()">☰ Steps</button><button class="btn sm" onclick="ctPresentFull()">⛶ Full screen</button><button class="btn sm" onclick="ctPresent(false)">✕ Exit</button>`;
+  <span class="cav">Lead, not evidence</span><label class="ltog" title="Heuristic leads (peel chains, inferred swaps, heuristic bridge / swapper hops, inferred deposit addresses) are hidden by default"><input type="checkbox" id="pr-leads" ${P.showLeads?'checked':''} onchange="ctPresentLeads(this.checked)"> Show leads${leadTotal()?` (${leadTotal()})`:''}</label><button class="btn sm" onclick="ctPresentList()">☰ Steps</button><button class="btn sm" id="pr-pdf" onclick="ctPresentPDF()" title="Download a PDF handout: one step per page with a graph snapshot, caption, amounts (coin + GBP), UK + UTC times and the exhibit reference">⤓ PDF handout</button><button class="btn sm" onclick="ctPresentFull()">⛶ Full screen</button><button class="btn sm" onclick="ctPresent(false)">✕ Exit</button>`;
  const flows=P.steps.filter(s=>s.kind==='flow').length;const done=step.kind==='title'?0:step.kind==='end'?flows:step.n;
  cap.innerHTML=`${caption(step)}<div class="ctl"><button class="btn" onclick="ctPresentGo(-1)">◀ Previous</button><button class="btn pri" onclick="ctPresentGo(1)">Next ▶</button>
   <div id="pr-bar"><i style="width:${flows?Math.round(done/flows*100):0}%"></i></div><span class="dim" style="font-size:13px">${done}/${flows}</span>
@@ -149,6 +149,68 @@ async function saveExhibit(v){try{
   if((typeof curCase==='undefined'||!curCase)&&typeof ensureCase==='function')await ensureCase();   // no case open yet: create one so the exhibit is kept
   if(typeof curCase!=='undefined'&&curCase){curCase.present=Object.assign({},curCase.present||{},{exhibit:v});if(typeof persist==='function')await persist();return true}}catch(e){}return false}
 window.ctPresentExhibit=v=>{P.exhibit=String(v||'').trim().slice(0,30);saveExhibit(P.exhibit);render()};
+// PDF handout: one presentation step per landscape A4 page = graph snapshot (as shown for that step) + caption
+// (step, times UK + UTC, from -> to, amount in coin + GBP), exhibit reference, "Lead, not evidence". Built in the browser (MiniPDF).
+// Convert the cytoscape PNG to JPEG and crop it to the graph area between the presentation top bar and caption.
+function jpegOf(dataUrl,scale=2){return new Promise((res,rej)=>{const im=new Image();im.onload=()=>{
+  let x0=0,y0=0,x1=im.naturalWidth,y1=im.naturalHeight;
+  try{const tb=top.getBoundingClientRect(),cb=cap.getBoundingClientRect(),cr=cy.container().getBoundingClientRect();
+   y0=Math.max(0,(tb.bottom-cr.top)*scale);y1=Math.min(im.naturalHeight,(cb.top-cr.top)*scale);
+   const bb=cy.elements().filter(e=>e.visible()).renderedBoundingBox({includeLabels:true});
+   if(isFinite(bb.x1)){x0=Math.max(0,(bb.x1-40)*scale);x1=Math.min(im.naturalWidth,(bb.x2+40)*scale);y0=Math.max(y0,(bb.y1-30)*scale);y1=Math.min(y1,(bb.y2+30)*scale)}
+  }catch(e){}
+  if(x1-x0<50||y1-y0<50){x0=0;y0=0;x1=im.naturalWidth;y1=im.naturalHeight}
+  const c=document.createElement('canvas');c.width=Math.round(x1-x0);c.height=Math.round(y1-y0);
+  const g=c.getContext('2d');g.fillStyle='#070a12';g.fillRect(0,0,c.width,c.height);g.drawImage(im,x0,y0,x1-x0,y1-y0,0,0,c.width,c.height);res({url:c.toDataURL('image/jpeg',0.88),w:c.width,h:c.height})};im.onerror=rej;im.src=dataUrl})}
+const pdfSafe=t=>String(t??'').replace(/[\u2026]/g,'...').replace(/[\u2192]/g,'->').replace(/[\u00a0]/g,' ').normalize('NFC');
+function plainCaption(step){
+ const total=P.steps.filter(s=>s.kind==='flow').length;
+ if(step.kind==='title')return {k:'Court presentation - title',m:caseName()||'Case graph',
+  s:`${caseRef()?`Case reference: ${caseRef()} - `:''}${total} fund flow(s), shown in time order.${P.hiddenLeads?` ${P.hiddenLeads} heuristic-lead flow(s) hidden.`:''}${P.showLeads&&leadCount()?` Includes ${leadCount()} heuristic-lead flow(s), labelled LEAD.`:''}`};
+ if(step.kind==='end')return {k:'End of presentation',m:`${total} fund flow(s) presented`,s:'Lead, not evidence. Labels and attributions are leads from their cited sources; corroborate before relying on them in court.'};
+ const r=step.r;const amt=r.amt!=null?`${num(r.amt)} ${r.unit||''}`:'amount unknown';
+ const gbp=r.gbp!=null?`  (approx. GBP ${Math.round(r.gbp).toLocaleString('en-GB')}${r.usd!=null?` / USD ${Math.round(r.usd).toLocaleString('en-GB')}`:''})`:'';
+ return {k:`Step ${step.n} of ${total}  -  ${both(r.t)}${r.bridge?'  -  cross-chain bridge hop':''}`,lead:r.isLead?`LEAD - ${r.leadKind||'heuristic'} - not evidence`:'',
+  m:`${r.sn||shortA(r.src)} -> ${r.tn||shortA(r.dst)}: ${amt}${gbp}`,
+  s:`From: ${r.src}\nTo: ${r.dst}${r.tx?`\nTx: ${r.tx}`:''}${r.count>1?`   (${r.count} transfers grouped)`:''}`}}
+window.ctPresentPDF=async function(){
+ if(!P.on||P.pdfBusy)return;if(typeof MiniPDF==='undefined'){toast('PDF writer not loaded');return}
+ P.pdfBusy=true;const btn=document.getElementById('pr-pdf');if(btn){btn.disabled=true;btn.textContent='Building PDF…'}
+ const saved=P.i;const listWas=P.list;P.list=false;
+ try{
+  const PW=841.89,PH=595.28,M=32;
+  const pdf=new MiniPDF({margin:M,footer:`ChainTrace court presentation handout${P.exhibit?` - Exhibit ${P.exhibit}`:''}${caseName()?` - ${caseName()}`:''} - Lead, not evidence`});
+  pdf.PW=PW;pdf.PH=PH;
+  for(let k=0;k<P.steps.length;k++){
+   if(k>0)pdf.newPage();
+   P.i=k;render();await new Promise(r=>setTimeout(r,650));
+   // header line
+   const pe=t=>pdfSafe(t).replace(/\\/g,'\\\\').replace(/\(/g,'\\(').replace(/\)/g,'\\)').replace(/[^\x20-\x7e\xa0-\xff]/g,'?');
+   const exh=P.exhibit?`Exhibit ${P.exhibit}`:'Court presentation';
+   pdf.cur.push(`BT /F2 13 Tf 0.55 0.38 0 rg ${M} ${(PH-M-4).toFixed(2)} Td (${pe(exh)}) Tj ET`);
+   const cav='Lead, not evidence';pdf.cur.push(`BT /F2 10 Tf 0.70 0.15 0.25 rg ${(PW-M-95).toFixed(2)} ${(PH-M-2).toFixed(2)} Td (${cav}) Tj ET`);
+   const nm=[caseName(),caseRef()].filter(Boolean).join(' - ');
+   if(nm)pdf.cur.push(`BT /F1 10 Tf 0.25 0.28 0.36 rg ${(M+150).toFixed(2)} ${(PH-M-2).toFixed(2)} Td (${pe(nm).slice(0,90)}) Tj ET`);
+   // caption block at the bottom
+   const c=plainCaption(P.steps[k]);const capTop=M+22+(c.s?c.s.split('\n').length*14:0)+(c.lead?62:46);
+   let y=capTop-4;
+   const put=(t,f,sz,col,ind=0)=>{const lines=String(t).split('\n');for(const l of lines){y-=sz*1.3;pdf.cur.push(`BT /${f} ${sz} Tf ${col} rg ${(M+ind).toFixed(2)} ${y.toFixed(2)} Td (${pe(l)}) Tj ET`)}};
+   put(c.k,'F1',10.5,'0.35 0.38 0.45');
+   if(c.lead)put(c.lead,'F2',12,'0.62 0.42 0');
+   put(c.m,'F2',17,'0.05 0.07 0.12');
+   put(c.s,'F3',10.5,'0.12 0.14 0.2');
+   // graph snapshot
+   let png=null;try{png=cy.png({full:false,scale:2,bg:'#070a12'})}catch(e){}
+   if(png){const j=await jpegOf(png);const top=PH-M-22,bot=capTop+8;const aw=PW-2*M,ah=top-bot;
+    const sc=Math.min(aw/j.w,ah/j.h);const w=j.w*sc,h=j.h*sc;
+    pdf.jpeg(j.url,M+(aw-w)/2,bot+(ah-h)/2,w,h,j.w,j.h)}
+  }
+  const blob=pdf.blob();const nm=('ChainTrace-presentation'+(P.exhibit?'-Exhibit-'+P.exhibit:'')+(caseName()?'-'+caseName():'')).replace(/[^A-Za-z0-9._-]+/g,'_').slice(0,90)+'.pdf';
+  const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=nm;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),6000);
+  window.CT_PRESENT_PDF={pages:pdf.pages.length,name:nm,size:blob.size};toast(`PDF handout: ${pdf.pages.length} page(s)`);
+ }catch(e){toast('PDF handout failed: '+e.message);window.CT_PRESENT_PDF={error:String(e)}}
+ finally{P.pdfBusy=false;P.i=saved;P.list=listWas;render();if(btn){btn.disabled=false;btn.textContent='⤓ PDF handout'}}
+};
 window.ctPresentFull=()=>{try{if(document.fullscreenElement)document.exitFullscreen();else document.documentElement.requestFullscreen()}catch(e){}};
 document.addEventListener('keydown',ev=>{
  if(!P.on)return;const t=ev.target;if(t&&/input|textarea|select/i.test(t.tagName))return;

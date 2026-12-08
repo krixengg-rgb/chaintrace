@@ -40,5 +40,28 @@ window.MiniPDF=class{constructor(o={}){this.pages=[];this.M=o.margin||48;this.PW
   let out='%PDF-1.4\n%\xe2\xe3\xcf\xd3\n';const off=[];objs.forEach((o,i)=>{off.push(out.length);out+=`${i+1} 0 obj\n${o}\nendobj\n`});
   const x=out.length;out+=`xref\n0 ${objs.length+1}\n0000000000 65535 f \n`+off.map(o=>String(o).padStart(10,'0')+' 00000 n \n').join('')+`trailer\n<< /Size ${objs.length+1} /Root ${cat} 0 R >>\nstartxref\n${x}\n%%EOF\n`;
   const b=new Uint8Array(out.length);for(let i=0;i<out.length;i++)b[i]=out.charCodeAt(i)&255;return b}
- blob(){return new Blob([this.bytes()],{type:'application/pdf'})}};
+ blob(){return new Blob([this.bytes()],{type:'application/pdf'})}
+ // v40: place a JPEG (data URL or Uint8Array) on the current page; x/y from the bottom-left corner, in points.
+ jpeg(src,x,y,w,h,pxW,pxH){let u8;if(typeof src==='string'){const b64=src.slice(src.indexOf(',')+1);const bin=atob(b64);u8=new Uint8Array(bin.length);for(let i=0;i<bin.length;i++)u8[i]=bin.charCodeAt(i)}else u8=src;
+  this.imgs=this.imgs||[];const name='Im'+(this.imgs.length+1);this.imgs.push({name,u8,pxW,pxH});
+  this.cur.push(`q ${w.toFixed(2)} 0 0 ${h.toFixed(2)} ${x.toFixed(2)} ${y.toFixed(2)} cm /${name} Do Q`);return this}};
+// binary-safe output when images are present (otherwise the original text path above is used unchanged)
+const _bytes=window.MiniPDF.prototype.bytes;
+window.MiniPDF.prototype.bytes=function(){if(!this.imgs||!this.imgs.length)return _bytes.call(this);
+ const enc=new TextEncoder();const parts=[];let len=0;const put=x=>{const u=typeof x==='string'?enc.encode(x):x;parts.push(u);len+=u.length};
+ const objs=[];const add=s=>{objs.push(s);return objs.length};
+ const cat=add(null),pages=add(null),f1=add('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>'),f2=add('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>'),
+  f3=add('<< /Type /Font /Subtype /Type1 /BaseFont /Courier /Encoding /WinAnsiEncoding >>');
+ const xo=this.imgs.map(im=>{const head=`<< /Type /XObject /Subtype /Image /Width ${im.pxW} /Height ${im.pxH} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${im.u8.length} >>\nstream\n`;
+  return add({bin:[head,im.u8,'\nendstream']})});
+ const xres=this.imgs.map((im,i)=>`/${im.name} ${xo[i]} 0 R`).join(' ');const kids=[];const n=this.pages.length;
+ this.pages.forEach((ops,i)=>{const extra=[];const ft=clean(this.footer+(this.footer?'  -  ':'')+`page ${i+1} of ${n}`);extra.push(`BT /F1 7.5 Tf 0.4 0.4 0.4 rg ${this.M} 24 Td (${esc(ft)}) Tj ET`);
+  if(this.header)extra.push(`BT /F2 8 Tf 0.65 0.35 0 rg ${this.M} ${(this.PH-this.M+6).toFixed(2)} Td (${esc(clean(this.header))}) Tj ET`);
+  const body=ops.concat(extra).join('\n');const c=add(`<< /Length ${enc.encode(body).length} >>\nstream\n${body}\nendstream`);
+  kids.push(add(`<< /Type /Page /Parent ${pages} 0 R /MediaBox [0 0 ${this.PW} ${this.PH}] /Resources << /Font << /F1 ${f1} 0 R /F2 ${f2} 0 R /F3 ${f3} 0 R >> /XObject << ${xres} >> >> /Contents ${c} 0 R >>`))});
+ objs[cat-1]=`<< /Type /Catalog /Pages ${pages} 0 R >>`;objs[pages-1]=`<< /Type /Pages /Kids [${kids.map(k=>k+' 0 R').join(' ')}] /Count ${kids.length} >>`;
+ put('%PDF-1.4\n%\xe2\xe3\xcf\xd3\n');const off=[];
+ objs.forEach((o,i)=>{off.push(len);put(`${i+1} 0 obj\n`);if(typeof o==='string')put(o);else o.bin.forEach(put);put('\nendobj\n')});
+ const x=len;put(`xref\n0 ${objs.length+1}\n0000000000 65535 f \n`+off.map(o=>String(o).padStart(10,'0')+' 00000 n \n').join('')+`trailer\n<< /Size ${objs.length+1} /Root ${cat} 0 R >>\nstartxref\n${x}\n%%EOF\n`);
+ const out=new Uint8Array(len);let k=0;for(const p of parts){out.set(p,k);k+=p.length}return out};
 })();
