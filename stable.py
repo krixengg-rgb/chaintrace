@@ -214,3 +214,29 @@ async def cctp_tx(h):
                         except Exception: pass
                         out.append(_match(m, sd, src_tx, True, "found from the destination: MessageReceived log (source domain + nonce) matched to Circle's attested message"))
     return out
+
+# ---------------- v35: CCTP burns by depositor (AutoTrace fallback) ----------------
+# A busy address's recent history pages can push an older CCTP burn out of view, and the burn itself shows in the address graph only as a
+# 0-ETH depositForBurn call (the USDC leg is a token transfer to the TokenMinter). Blockscout's logs API finds DepositForBurn events whose
+# indexed depositor is the address, so AutoTrace can still offer the deterministic Circle-attested hop.
+DFB_V1 = "0x2fa9ca894982930190727e75500a97d8dc500233a5065e0f3126c48fbe0343c0"   # DepositForBurn(uint64,address,uint256,address,bytes32,uint32,bytes32,bytes32)
+CCTP_V1_TM = {"eth": "0xbd3fa81b58ba92a82136038b25adec7066af3155"}   # developers.circle.com/cctp/v1/evm-smart-contracts (checked 2026-11-20)
+async def cctp_burns_by_depositor(chain, a, span=600000, cap=8.0):
+    """-> [(tx_hash, block, time)] newest first, CCTP V1 DepositForBurn events with depositor == a (bounded block span, bounded time)"""
+    tm = CCTP_V1_TM.get(chain)
+    if not tm or chain != "eth": return []
+    try:
+        bn = int(await chains.eth_rpc_any("eth_blockNumber", [], 6, chain="eth"), 16)
+        base = chains.BS.split("/api/v2")[0]
+        r = await asyncio.wait_for(chains.client.get(base + "/api", params={"module": "logs", "action": "getLogs", "fromBlock": max(0, bn - span), "toBlock": "latest",
+                                   "address": tm, "topic0": DFB_V1, "topic3": "0x" + "0" * 24 + a.lower()[2:], "topic0_3_opr": "and"}), cap)
+        res = r.json().get("result")
+        if not isinstance(res, list): return []
+    except Exception:
+        return []
+    out = []
+    for l in res:
+        try: out.append((l["transactionHash"].lower(), int(l["blockNumber"], 16), int(l["timeStamp"], 16) if l.get("timeStamp") else None))
+        except Exception: pass
+    out.sort(key=lambda x: -x[1])
+    return out

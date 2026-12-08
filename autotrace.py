@@ -110,6 +110,27 @@ async def run(job, q, direction, max_hops, max_nodes, max_secs, min_usd, topk, s
                 parent[other] = (a, x); depth_of[other] = hop_ + 1
                 if oc in chains.ADDR and not on.get("kind") in ENDPOINT: nxt.append(other)
             J["nodes"], J["edges"] = list(nodes.values()), list(edges.values())
+
+    async def _cctp_probe_root():
+        burns = await stable.cctp_burns_by_depositor("eth", root)
+        for h, _bn, _t in burns[:3]:
+            if any((b.get("src") or {}).get("tx", "").lower() == h for b in J["bridges"]): continue
+            try: ms = await asyncio.wait_for(stable.cctp_tx(h), 12)
+            except Exception: continue
+            for m in ms:
+                if m.get("method") != "deterministic" or (m.get("confidence") or 0) < 0.95: continue
+                nodes_, edges_ = bridges.fragment(m, root, "dst")
+                if not nodes_ or not edges_: continue
+                x = edges_[0]; other = x["target"]
+                on = next((n for n in nodes_ if n["id"] == other), None)
+                if not on: continue
+                x["usd"] = x.get("usd") if x.get("usd") is not None else chains.usd_of(x.get("amount"), (x.get("unit") or "").rstrip("⇄"))
+                if stables and not stable.is_stable_unit((x.get("unit") or "").rstrip("⇄")): continue
+                J["bridges"].append({"via": root, "bridge": m["bridge"], "method": m["method"], "confidence": m["confidence"], "provider": m["provider"],
+                                     "src": m["src"], "dst": m["dst"], "node": other, "probe": "DepositForBurn logs (Blockscout) + Circle attestation"})
+                if other not in nodes:
+                    nodes[other] = on; chain_of[other] = on.get("chain")
+                edges[(x["source"], x["target"], x.get("unit"))] = x
     while frontier and not stop:
         hop = depth_of[frontier[0]]
         todo = [a for a in frontier if a not in seen and not a.startswith("tx:") and a != "coinbase" and ch(a) in chains.ADDR
@@ -150,6 +171,11 @@ async def run(job, q, direction, max_hops, max_nodes, max_secs, min_usd, topk, s
             if len(nodes) >= max_nodes: stop = f"node cap ({max_nodes}) reached"; break
         frontier = nxt
     if not stop: stop = "all branches reached endpoints or dead ends"
+    if follow_bridges and kind == "address" and direction == "forward" and c == "eth" and not any(b.get("bridge") == "Circle CCTP" for b in J["bridges"]) \
+            and time.time() - t0 < max_secs + 20:
+        # v35: CCTP burns of the root that are older than the loaded history page (or only visible as a 0-ETH depositForBurn call)
+        try: await _cctp_probe_root()
+        except Exception as ex: J["errors"].append(f"cctp probe: {type(ex).__name__}")
     if follow_bridges and time.time() - t0 < max_secs + 20:   # swappers recognised only when their node was fetched (inferred deposit addresses)
         try: await swap_leads(None)
         except Exception as ex: J["errors"].append(f"swap leads: {type(ex).__name__}")
