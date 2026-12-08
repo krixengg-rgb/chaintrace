@@ -70,6 +70,10 @@ def api():
     if "Bitstamp" in exs or "MEXC" in exs:
         o = "Bitstamp" if "Bitstamp" in exs else "MEXC"; to = re.sub(r"\s+", " ", pdftext(pdf(o)))
         check(f"PDF: {o} has no verified LE contact -> placeholder", "[PLACEHOLDER – the firm's published law-enforcement request route" in to and "kodexglobal" not in to)
+    sub = tl.find("unpriced tokens, possibly spam (kept separate)")
+    main_part = hexs[:hexs.find("unpricedtokens")] if "unpricedtokens" in hexs else hexs
+    check("PDF: unpriced likely-spam token rows (XIBI) are in a separate 'unpriced tokens, possibly spam' sub-table, not mixed with the main schedule",
+          sub > 0 and "XIBI" in tl[sub:] and "XIBI" not in tl[:sub], (sub, "XIBI" in tl[sub:]))
     body, hdr = docxinfo(z.read([n for n in z.namelist() if n.endswith("Binance_DRAFT_preservation_freeze_letter.docx")][0]))
     check("DOCX: editable Word file, banner in header, same content", hdr == "DRAFT – CHECK BEFORE SENDING" and "[PLACEHOLDER – legal basis" in body and "kodexglobal.com/binance" in body, hdr)
     r2 = cl.post(U + "/api/letters", params={"exchange": "binance", "fmt": "pdf"}, json=pl)

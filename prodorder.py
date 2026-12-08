@@ -155,7 +155,7 @@ async def draft(p, opts=None):
             rows.append({**{k: cd[k] for k in ("exchange", "chain", "address", "type", "confidence", "level", "reason", "lead")},
                          "txid": (f or {}).get("tx"), "time": t, "time_utc": R.t_utc(t) if t else "", "time_uk": R.t_uk(t) if t else "",
                          "amount": (f or {}).get("amount"), "asset": R.unit_of(f) if f else "", "from": R.cid(((f or {}).get("target") if sweep else (f or {}).get("source")) or "")[1] if f else "",
-                         "count": (f or {}).get("count") or (1 if f else 0), "usd_then": None, "gbp_then": None,
+                         "count": (f or {}).get("count") or (1 if f else 0), "usd_then": None, "gbp_then": None, "flags": list((f or {}).get("flags") or []),
                          "direction": "sweep to exchange" if sweep else "in",
                          "note": ("sweep from this address to the exchange wallet (its incoming deposits are not in the graph – load the address to list them)" if sweep else "aggregated transfers: " + str(f.get("count")) + " transfers, txids not in the graph – load the address history" if f and (f.get("count") or 1) > 1 and not f.get("tx") else
                                   "no incoming transfer to this address in the graph" if not f else "")})

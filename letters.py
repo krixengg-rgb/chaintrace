@@ -43,6 +43,11 @@ def audit_info(case):
     v = auditlog.verify(au)
     return {"n": len(au), "head": v.get("head"), "ok": bool(v.get("ok")), "why": v.get("why")}
 
+def _spammy(r):
+    """unpriced token transfer that is likely spam: explorer flag unpriced/spam, or an unpriced token that is not a known native / stable asset"""
+    if r.get("amount") is None: return False
+    fl = set(r.get("flags") or [])
+    return bool(fl & {"spam", "unpriced"})
 def _amt(r):
     if r.get("amount") is None: return "–"
     s = f"{R.num(r['amount'])} {r.get('asset') or ''}".strip()
@@ -77,12 +82,18 @@ def letter_blocks(g, L, case, au, gen):
                "(behavioural: several senders and near-full sweeps to one exchange wallet) or from a deposit-to-sweep pattern in the case graph. Inferred links are "
                "intelligence leads, not established facts, and should be confirmed against your firm's own records. If an address is not controlled by your firm, please tell us."),
          ("h2", "Schedule – addresses and transactions")]
-    rows = []
-    for k, r in enumerate(g["rows"], 1):
+    HD = ["#", "Chain", "Deposit address", "Transaction hash", "Date / time (UTC, UK)", "Amount (coin, GBP)", "Why this address is linked"]
+    def row_of(k, r):
         t = (f"{r['time_utc']}\n{r['time_uk']}" if r.get("time_utc") else "time not in graph")
-        rows.append([str(k), R.code(r["chain"]), r["address"], r.get("txid") or ("(aggregated – txid not in graph)" if r.get("count", 0) > 1 else "–"), t, _amt(r),
-                     f"{r['type']}: {r['reason']}" + (" [lead]" if r.get("lead") else "")])
-    B.append(("tbl", (["#", "Chain", "Deposit address", "Transaction hash", "Date / time (UTC, UK)", "Amount (coin, GBP)", "Why this address is linked"], rows)))
+        return [str(k), R.code(r["chain"]), r["address"], r.get("txid") or ("(aggregated – txid not in graph)" if r.get("count", 0) > 1 else "–"), t, _amt(r),
+                f"{r['type']}: {r['reason']}" + (" [lead]" if r.get("lead") else "")]
+    main = [r for r in g["rows"] if not _spammy(r)]; spam = [r for r in g["rows"] if _spammy(r)]
+    B.append(("tbl", (HD, [row_of(k, r) for k, r in enumerate(main, 1)] or [["–"] * 7])))
+    if spam:
+        B.append(("h2", "Schedule – unpriced tokens, possibly spam (kept separate)"))
+        B.append(("p", "These transfers are in tokens that have no market price in ChainTrace's price sources (or that the explorer marks as spam / unpriced). They are listed "
+                       "separately so they are not mistaken for valued deposits; check each token before relying on it."))
+        B.append(("tbl", (HD, [row_of(k, r) for k, r in enumerate(spam, 1)])))
     B.append(("p", "Times are block times in UTC and in UK local time (Europe/London). GBP values are indicative, converted at the ECB reference rate for the day of the "
                    "transfer (stablecoins at par). Amounts are the flows visible in the case graph and may be partial."))
     if L.get("facts"): B += [("h2", "3. Background (officer's summary)"), ("p", _s(L["facts"], 3000))]

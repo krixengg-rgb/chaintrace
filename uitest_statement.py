@@ -90,7 +90,7 @@ async def run(b, w, h, tag):
 
 async def main():
     async with async_playwright() as pw:
-        b = await pw.chromium.launch()
+        b = await pw.chromium.launch(executable_path="/usr/bin/google-chrome", args=["--no-sandbox", "--disable-dev-shm-usage"])
         await run(b, 1600, 950, "desktop"); await run(b, 390, 844, "phone")
         await b.close()
 if __name__ == "__main__":
