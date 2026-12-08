@@ -217,6 +217,22 @@ async def run(job, q, direction, max_hops, max_nodes, max_secs, min_usd, topk, s
         import monero
         J["monero"] = await asyncio.wait_for(monero.analyse({"nodes": list(nodes.values()), "edges": list(edges.values()), "bridges": J.get("bridges") or []}), 15)
     except Exception as ex: J["errors"].append(f"monero flags: {type(ex).__name__}")
+    if c in chains.evmcfg.EVM and kind == "address":   # v38: approvals / drainer tracing for the root address (leads, not evidence)
+        try:
+            import approvals
+            AP = await asyncio.wait_for(approvals.analyse(c, root), 75)
+            J["approvals"] = {k: v for k, v in AP.items() if k != "graph"}
+            g = AP.get("graph") or {}
+            # draw only drains that involve a documented drainer address (plus the approval that enabled them); everything else stays in J["approvals"]
+            keep = [e for e in g.get("edges", []) if e.get("drain") and (e.get("drain_info") or {}).get("drainer")]
+            ids = {x for e in keep for x in (e["source"], e["target"])}
+            atx = {(e.get("drain_info") or {}).get("approval_tx") for e in keep}
+            for e in g.get("edges", []):
+                if e.get("approval") and e.get("tx") in atx: keep.append(e); ids |= {e["source"], e["target"]}
+            for n in g.get("nodes", []):
+                if n["id"] in ids and n["id"] not in nodes: nodes[n["id"]] = n
+            for e in keep: edges.setdefault((e["source"], e["target"], e.get("unit")), e)
+        except Exception as ex: J["errors"].append(f"approval tracing: {type(ex).__name__}")
     J.update(nodes=list(nodes.values()), edges=list(edges.values()), paths=paths, endpoints=endpoints[:50], unresolved=len(leaves),
              stop_reason=stop, risk={"score": score, "level": lvl, "reasons": reasons[:12]}, status="done",
              progress=f"done · {len(endpoints)} endpoint(s) · {stop}", elapsed=round(time.time() - t0, 1))

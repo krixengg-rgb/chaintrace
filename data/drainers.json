@@ -1,0 +1,18 @@
+{
+ "_about": "Wallet-drainer addresses named in documented public reports (one source URL per row). Used only to flag approvals to / transfers to these addresses as 'documented drainer address'. Leads, not evidence. Other drainer/phishing flags come from the label database (ScamSniffer blacklist, Etherscan-derived phishing labels) with their own source URLs.",
+ "checked": "2026-12-08",
+ "entries": [
+  {"c": "eth", "a": "0x0000093161e379aebcf40e7acfd387edb3000000", "role": "malicious drainer contract", "kit": "Vanilla Drainer",
+   "src": "Publish0x article '1.23M Stolen (Vanilla Drainer)' (24 Jul 2025) listing the malicious drainer contract; CoinTab, 22 Jul 2025, citing Scam Sniffer",
+   "url": "https://www.publish0x.com/charangobailable/123m-stolen-vanilla-drainer-xgndpkk"},
+  {"c": "eth", "a": "0x3dc4b980fef45ab22f8a55b025ae9d19001d97b3", "role": "attacker wallet", "kit": "Vanilla Drainer",
+   "src": "Publish0x article '1.23M Stolen (Vanilla Drainer)' (24 Jul 2025) listing the attacker wallet",
+   "url": "https://www.publish0x.com/charangobailable/123m-stolen-vanilla-drainer-xgndpkk"}
+ ],
+ "cases": [
+  {"c": "eth", "victim": "0x40055a8b7ac86ad8d56a5e7bab79984db581da4b", "date": "2025-07-21",
+   "what": "Victim signed a multicall on the Uniswap V3 Positions NFT contract containing setApprovalForAll for operator 0x000002bd...0000; 12 s later two Uniswap V3 position NFTs (#1038161, #1037091) were moved from the victim to the drainer contract 0x00000931...0000 (about $1.23M).",
+   "src": "CoinTab 'DeFi Trader Loses $1.2M to Phishing Attack on Fake Uniswap Site' (22 Jul 2025), citing a Scam Sniffer alert of 21 Jul 2025; Publish0x '1.23M Stolen (Vanilla Drainer)' (24 Jul 2025)",
+   "url": "https://cointab.com/trader-loses-1-2m-to-phishing-attack/"}
+ ]
+}

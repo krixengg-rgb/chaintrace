@@ -293,6 +293,47 @@ async def timeline_section(pdf, TL, A, p, val, who, case_labels, errs):
     if len(R) > 600: pdf.para(f"(first 600 of {len(R)} rows shown)", size=7.2, color=GREY)
     pdf.para(f"Total of the priced rows: {gbp(tot)} ({n_} of {len(R)} rows priced). Totals add flows at every hop, so the same funds can be counted more than once; "
              "use the victim-loss section for the loss figure.", size=7.6)
+def approvals_section(pdf, AP):
+    """NFT / token approval and drainer tracing (v38) for the address checked in the Approvals panel (lead list, not evidence)."""
+    pdf.h1("NFT and token approvals / drainer tracing", landscape=True)
+    pdf.para(f"Address checked: {code(AP.get('chain'))} {AP.get('address')} · coverage: {AP.get('coverage') or '–'}. " + (AP.get("lead") or ""), size=8, color=GREY)
+    for c in AP.get("documented_cases") or []:
+        pdf.box(f"{c.get('what')} Source: {c.get('src')} ({c.get('url')})", color=AMBER, title="Documented public report about this address")
+    dr = AP.get("drains") or []
+    main = [d for d in dr if d.get("category") != "spam"]; spam = [d for d in dr if d.get("category") == "spam"]
+    pdf.h2(f"Assets moved out by a transaction the owner did not send ({len(main)})")
+    if main:
+        with pdf.tbl((22, 30, 44, 44, 40, 40, pdf.epw - 220), size=6.2, lh=2.9) as t:
+            r = t.row(); [r.cell(x) for x in ("Asset", "Time (UK / UTC)", "Moved to", "Transaction / sender", "Approval used", "Drainer flags (source)", "Assessment")]
+            for d in main[:40]:
+                r = t.row()
+                r.cell(f"{d.get('standard')}\n{d.get('token_symbol') or ''}" + (f" #{d['token_id']}" if d.get("token_id") else "") + (f"\n{num(d['amount'])}" if d.get("standard") == "ERC-20" and d.get("amount") is not None else ""))
+                r.cell(t_both(d["time"]) if d.get("time") else "–")
+                r.cell(wrap_hex(d.get("to"), 30), style=MONOS)
+                r.cell(wrap_hex(d.get("tx"), 30) + f"\nsender {wrap_hex(d.get('tx_sender'), 30)}", style=MONOS)
+                ap = d.get("approval")
+                r.cell((f"{ap['kind']}\nspender {wrap_hex(ap.get('spender'), 30)}\n{ap.get('time_utc') or ''}" if ap else "no earlier approval found in coverage"))
+                r.cell("\n".join(f"{f['name']} – {f.get('url') or f.get('src')}" for f in d.get("drainer_flags") or []) or "–", style=LEADF if d.get("drainer_flags") else None)
+                r.cell(d.get("flag") or "")
+    else: pdf.para("None found in the coverage above.", size=8)
+    if spam: pdf.para(f"{len(spam)} further outgoing transfer(s) of spam / look-alike tokens sent by other addresses (likely address poisoning) are kept separate and not listed here.", size=7.4, color=GREY)
+    aps = [a for a in AP.get("approvals") or [] if not a.get("revoked")]
+    pdf.h2(f"Approvals granted by the address, still in force at their latest event ({len(aps)})")
+    if aps:
+        with pdf.tbl((30, 40, 48, 34, 40, pdf.epw - 192), size=6.2, lh=2.9) as t:
+            r = t.row(); [r.cell(x) for x in ("Type", "Token / NFT contract", "Spender / operator", "Amount", "Time (UK / UTC)", "Spender label (source)")]
+            for a in aps[-40:]:
+                r = t.row(); r.cell(a["kind"]); r.cell(f"{a.get('token_symbol') or ''}\n{wrap_hex(a.get('token'), 30)}", style=MONOS)
+                r.cell(wrap_hex(a.get("spender"), 30), style=MONOS)
+                r.cell("unlimited" if a.get("unlimited") else ("approved for all" if a["kind"] == "ApprovalForAll" else (f"token #{a['token_id']}" if a.get("token_id") else "–")))
+                r.cell(t_both(a["time"]) if a.get("time") else "–")
+                r.cell("\n".join(f"{f['name']} – {f.get('url') or f.get('src')}" for f in a.get("drainer_flags") or []) or (a.get("known_protocol") or "–"), style=LEADF if a.get("drainer_flags") else None)
+    for sp in AP.get("fee_splits") or []:
+        pdf.h2(f"Outgoing split from {sp['from']} in {sp['unit']} (possible drainer fee split – lead)")
+        pdf.para(" · ".join(f"{p['address']}: {num(p['amount'])} {sp['unit']} ({(p['share'] or 0) * 100:.1f}%)" + (" [documented drainer: " + "; ".join(f["name"] for f in p["drainer_flags"]) + "]" if p.get("drainer_flags") else "")
+                            + (f" [labelled protocol: {p['known_protocol']}]" if p.get("known_protocol") else "") for p in sp["parts"][:12]), size=7.2)
+        pdf.para(sp.get("note") or "", size=7, color=GREY)
+
 def prodorder_section(pdf, P):
     """Production-order draft list (v24): likely exchange deposit addresses per exchange with the incoming transfers (lead list, not evidence)."""
     pdf.h1("Production order draft list – likely exchange deposit addresses")
@@ -727,6 +768,9 @@ async def build(p):
                      ("Times", "As reported by the bridge indexer (may differ by seconds from block times in Section 3)."),
                      ] + ([("Notes", "; ".join(map(str, b.get("notes")))[:400])] if b.get("notes") else []), w=(38, None))
     else: pdf.para("No cross-chain bridge hops are recorded in this case.", size=8.5)
+    if isinstance(p.get("approvals"), dict) and p["approvals"].get("address"):
+        try: approvals_section(pdf, p["approvals"])
+        except Exception as ex: errs.append(f"approvals section: {type(ex).__name__}")
     # ---------- 5 entities ----------
     # ---------- BTC change / peel-chain leads (v15) ----------
     PE = [e for e in edges if isinstance(e.get("peel"), dict) or isinstance(e.get("change"), dict)]

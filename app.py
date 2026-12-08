@@ -484,6 +484,18 @@ async def letters_api(request: Request, fmt: str = "zip", exchange: str | None =
     return Response(b, media_type=mt, headers={"Content-Disposition": f'attachment; filename="{name}"', "X-Letters-SHA256": _h.sha256(b).hexdigest(),
         "X-Letter-Exchanges": _json.dumps(info["exchanges"], ensure_ascii=True)[:1500], "X-Audit-Head": info["audit_head"] or "",
         "Access-Control-Expose-Headers": "X-Letters-SHA256, X-Letter-Exchanges, X-Audit-Head"})
+@app.get("/api/approvals")
+async def approvals_api(q: str, chain: str | None = None):
+    """NFT and token approval / drainer tracing for one EVM address: approvals granted (ERC-20/721 Approval, ApprovalForAll, Permit2 Permit),
+    assets moved out by transactions the owner did not send, NFT transfers out, outgoing splits from recipients, drainer flags from documented
+    public sources (label database, data/drainers.json). Leads, not evidence."""
+    import approvals
+    a = q.strip()
+    c, kind = chains.detect(a, chain)
+    if chain and chain in chains.evmcfg.EVM: c = chain
+    if kind != "address" or c not in chains.evmcfg.EVM: raise HTTPException(400, "Give an EVM address (Ethereum, BNB Smart Chain, Arbitrum, Base, Polygon, OP)")
+    try: return await asyncio.wait_for(approvals.analyse(c, a), 120)
+    except asyncio.TimeoutError: raise HTTPException(504, "approval tracing timed out; retry (results are cached)")
 @app.post("/api/monero")
 async def monero_api(request: Request):
     """Monero exit flags for the case graph in the body: deterministic swaps with an XMR output ('trail ends: converted to Monero') and
