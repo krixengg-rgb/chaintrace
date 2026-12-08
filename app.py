@@ -464,6 +464,26 @@ async def evidence_pack(request: Request):
         "X-Pack-SHA256": info["zip_sha256"], "X-Report-SHA256": info["pdf_sha256"], "X-Case-SHA256": info["case_sha256"], "X-Report-Pages": str(info["pages"]),
         "X-Pack-VASPs": _json.dumps(info["vasps"], ensure_ascii=True)[:1800],
         "Access-Control-Expose-Headers": "X-Pack-SHA256, X-Report-SHA256, X-Case-SHA256, X-Report-Pages, X-Pack-VASPs"})
+@app.post("/api/letters")
+async def letters_api(request: Request, fmt: str = "zip", exchange: str | None = None):
+    """DRAFT exchange freeze / preservation request letters (one DOCX + one PDF per exchange) built from the case's exchange-deposit /
+    production-order data. Voluntary request only: no legal advice, no claim of legal compulsion, legal-basis wording left as a placeholder.
+    The app only generates files and never sends anything. Optional ?exchange= limits the output to one exchange."""
+    if fmt not in ("zip", "docx", "pdf"): raise HTTPException(400, "fmt must be zip, docx or pdf")
+    if int(request.headers.get("content-length") or 0) > 8 * 1024 * 1024: raise HTTPException(413, "case payload too large (max 8 MB)")
+    try: p = await request.json()
+    except Exception: raise HTTPException(400, "body must be JSON")
+    if not isinstance(p, dict) or not isinstance(p.get("nodes"), list) or not isinstance(p.get("edges"), list): raise HTTPException(400, "expected {case, nodes[], edges[]}")
+    if len(p["nodes"]) > 3000 or len(p["edges"]) > 6000: raise HTTPException(413, "graph too large (max 3000 nodes / 6000 edges)")
+    import letters, hashlib as _h
+    async with _REPORT_SEM:
+        try: b, name, mt, info = await asyncio.wait_for(letters.build(p, fmt, exchange), LOOKUP_TIMEOUT + 30)
+        except asyncio.TimeoutError: raise HTTPException(504, "letter generation timed out")
+    if b is None: raise HTTPException(404, "no exchange deposit addresses were found in this case graph" + (f" for {exchange}" if exchange else ""))
+    import json as _json
+    return Response(b, media_type=mt, headers={"Content-Disposition": f'attachment; filename="{name}"', "X-Letters-SHA256": _h.sha256(b).hexdigest(),
+        "X-Letter-Exchanges": _json.dumps(info["exchanges"], ensure_ascii=True)[:1500], "X-Audit-Head": info["audit_head"] or "",
+        "Access-Control-Expose-Headers": "X-Letters-SHA256, X-Letter-Exchanges, X-Audit-Head"})
 @app.post("/api/statement")
 async def statement_api(request: Request, fmt: str = "zip"):
     """DRAFT investigator witness statement (generic layout, not the official MG11) as DOCX, PDF, or a zip with both + the evidence pack

@@ -192,7 +192,7 @@ def to_docx(B):
     d.core_properties.title = "DRAFT witness statement – check and amend before signing"; d.core_properties.author = "ChainTrace (draft for officer completion)"
     b = io.BytesIO(); d.save(b); return b.getvalue()
 
-def to_pdf(B, gen):
+def to_pdf(B, gen, foot_note="generic draft layout, not an official MG11 form"):
     from fpdf import FPDF
     from fpdf.enums import XPos, YPos
     class P(FPDF):
@@ -200,7 +200,7 @@ def to_pdf(B, gen):
             s.set_xy(s.l_margin, 6); s.set_font("dv", "B", 10); s.set_text_color(192, 16, 32); s.cell(s.epw, 5, BANNER, align="C"); s.set_y(15); s.set_text_color(0)
         def footer(s):
             s.set_y(-11); s.set_font("dv", "", 7); s.set_text_color(110)
-            s.cell(s.epw, 4, f"Page {s.page_no()} of {{nb}} · ChainTrace {R.VERSION} · generic draft layout, not an official MG11 form · {BANNER}", align="C")
+            s.cell(s.epw, 4, f"Page {s.page_no()} of {{nb}} · ChainTrace {R.VERSION} · {foot_note} · {BANNER}", align="C")
     f = os.path.join(R.H, "fonts"); pdf = P("P", "mm", "A4")
     pdf.add_font("dv", "", os.path.join(f, "DejaVuSans.ttf")); pdf.add_font("dv", "B", os.path.join(f, "DejaVuSans-Bold.ttf")); pdf.add_font("mono", "", os.path.join(f, "DejaVuSansMono.ttf"))
     pdf.set_margins(14, 15, 14); pdf.set_auto_page_break(True, 15); pdf.alias_nb_pages(); pdf.set_title("DRAFT witness statement"); pdf.set_creator(f"ChainTrace {R.VERSION} ({R.COMMIT})"); pdf.set_lang("en-GB")
@@ -226,7 +226,7 @@ def to_pdf(B, gen):
             pdf.ln(2)
         elif t == "tbl":
             hd, rows = x
-            w = {10: (6, 24, 14, 30, 24, 24, 17, 14, 13, 16), 4: (16, 46, 50, 70)}.get(len(hd))
+            w = {10: (6, 24, 14, 30, 24, 24, 17, 14, 13, 16), 7: (6, 12, 34, 34, 26, 24, 46), 4: (16, 46, 50, 70)}.get(len(hd))
             pdf.set_font("dv", "", 6.2 if len(hd) > 4 else 7)
             with pdf.table(col_widths=w, text_align="LEFT", line_height=2.9 if len(hd) > 4 else 3.4) as tb:
                 r = tb.row(); [r.cell(h) for h in hd]
