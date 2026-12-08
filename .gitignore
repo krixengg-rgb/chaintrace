@@ -25,3 +25,4 @@ data/watch*
 .alerts-state/
 sample_report*
 static/b/
+data/team.sqlite*

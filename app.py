@@ -25,10 +25,17 @@ def _ip(r):
 async def guard(request: Request, call_next):
     h = request.headers.get("authorization", "")
     ok = False
+    request.state.user = None
     if h.startswith("Basic "):
         try:
             u, _, p = base64.b64decode(h[6:]).decode().partition(":")
             ok = secrets.compare_digest(u, USER) & secrets.compare_digest(p, PASS)
+            if ok: request.state.user = {"username": USER, "role": "admin", "bootstrap": True}
+            elif u and not secrets.compare_digest(u, USER):   # v39: team users created by an admin (teamdb), never a second bootstrap admin
+                import teamdb
+                tu = teamdb.get_user(u)
+                if tu and not tu["disabled"] and teamdb.verify_password(p, tu["pw_hash"]):
+                    ok = True; request.state.user = {"username": tu["username"], "role": tu["role"], "bootstrap": False}
         except Exception: ok = False
     if request.url.path == "/healthz": return await call_next(request)
     if request.url.path in ("/share", "/static/share-view.js", "/static/cytoscape.min.js") and request.method == "GET": return await call_next(request)   # public read-only share viewer (the snapshot travels encrypted in the URL fragment)
@@ -732,3 +739,6 @@ def index(request: Request):
 if __name__ == "__main__":
     import uvicorn
     uvicorn.run(app, host="0.0.0.0" if os.environ.get("PORT") else "127.0.0.1", port=int(os.environ.get("PORT", 8090)))
+
+import team   # v39 item 5: multi-user team cases with logins
+app.include_router(team.router)
