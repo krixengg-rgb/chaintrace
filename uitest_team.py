@@ -4,7 +4,7 @@ Checks: bootstrap admin (CHAINTRACE_USER/PASSWORD) stays admin; admin creates te
 team cases + membership + case roles (owner/editor/viewer); viewer read-only; version conflict (409); user-attributed hash-chained audit;
 SQLite 'data lost on restart' banner; Team panel UI desktop + phone.
 Screenshots screenshot_v39_team_{desktop,phone}*.png. Password from env LP (never printed). Usage: LP=... python3 uitest_team.py (CT_URL, SHOT_TAG=_live, SHOTS=0)"""
-import asyncio, os, secrets, string, sys
+import asyncio, os, secrets, string, sys, time
 import httpx
 from playwright.async_api import async_playwright
 H = os.path.dirname(os.path.abspath(__file__))
@@ -14,6 +14,34 @@ ok, bad = [], []
 def check(name, cond, info=""):
     (ok if cond else bad).append(name); print(("PASS " if cond else "FAIL ") + name, str(info)[:240], flush=True)
 def gen_pw(): return "Tm" + "".join(secrets.choice(string.ascii_letters + string.digits) for _ in range(18))
+
+CLEAN = {"users": [], "cases": []}   # created by this run; removed at the end even on failure
+def _req(c, method, path):
+    for i in range(4):   # retry on the 60/min API rate limit
+        r = c.request(method, U + path, auth=ADMIN)
+        if r.status_code != 429: return r
+        time.sleep(16)
+    return r
+
+def cleanup(c=None):
+    """delete the uit_* test logins and UITest team cases this run created (admin only; the server only allows deleting uit_* logins)"""
+    c = c or httpx.Client(timeout=60)
+    gone_c = gone_u = 0
+    for cid in list(dict.fromkeys(CLEAN["cases"])):
+        try:
+            if _req(c, "DELETE", f"/api/team/cases/{cid}").status_code in (200, 404): gone_c += 1
+        except Exception: pass
+    for n in list(dict.fromkeys(CLEAN["users"])):
+        try:
+            if _req(c, "DELETE", f"/api/team/users/{n}").status_code in (200, 404): gone_u += 1
+        except Exception: pass
+    left_u = left_c = None
+    try:
+        left_u = [u["username"] for u in _req(c, "GET", "/api/team/users").json().get("users", []) if u["username"] in CLEAN["users"]]
+        left_c = [x["id"] for x in _req(c, "GET", "/api/team/cases").json().get("cases", []) if x["id"] in CLEAN["cases"]]
+    except Exception: pass
+    if CLEAN["users"] or CLEAN["cases"]:
+        check("cleanup: this run's uit_* users and UITest team cases deleted", left_u == [] and left_c == [], {"users_left": left_u, "cases_left": left_c})
 
 def api():
     c = httpx.Client(timeout=60)
@@ -29,6 +57,7 @@ def api():
     for (n, p), r in ((INV, "investigator"), (VIE, "viewer"), (OTH, "investigator")):
         rr = c.post(U + "/api/team/users", auth=ADMIN, json={"username": n, "password": p, "role": r})
         check(f"api: admin creates team login ({r})", rr.status_code == 200, rr.status_code)
+        if rr.status_code == 200: CLEAN["users"].append(n)
     check("api: team investigator signs in with own credentials", c.get(U + "/api/team/me", auth=INV).json().get("role") == "investigator")
     check("api: wrong password -> 401", c.get(U + "/api/team/me", auth=(inv, "wrong-" + gen_pw())).status_code == 401)
     check("api: no credentials -> 401", c.get(U + "/api/team/me").status_code == 401)
@@ -38,6 +67,7 @@ def api():
     r = c.post(U + "/api/team/cases", auth=INV, json={"name": "UITest team case", "data": {"name": "UITest team case", "graph": {"nodes": [], "edges": []}}})
     cid = r.json().get("id") if r.status_code == 200 else None
     check("api: investigator creates a team case (becomes case owner)", r.status_code == 200 and bool(cid), r.status_code)
+    if cid: CLEAN["cases"].append(cid)
     check("api: viewer (global) cannot create team cases", c.post(U + "/api/team/cases", auth=VIE, json={"name": "x", "data": {}}).status_code == 403)
     names = lambda auth: [x["id"] for x in c.get(U + "/api/team/cases", auth=auth).json().get("cases", [])]
     check("api: case not visible to a user who is not a member", cid not in names(OTH) and cid not in names(VIE))
@@ -106,11 +136,14 @@ async def ui(b, w, h, tag, ctxinfo):
     await ctx.close()
 
 async def main():
-    info = api()
-    async with async_playwright() as pw:
-        b = await pw.chromium.launch(executable_path="/usr/bin/google-chrome", args=["--no-sandbox", "--disable-dev-shm-usage"])
-        await ui(b, 1600, 950, "desktop", info); await ui(b, 390, 844, "phone", info)
-        await b.close()
+    try:
+        info = api()
+        async with async_playwright() as pw:
+            b = await pw.chromium.launch(executable_path="/usr/bin/google-chrome", args=["--no-sandbox", "--disable-dev-shm-usage"])
+            await ui(b, 1600, 950, "desktop", info); await ui(b, 390, 844, "phone", info)
+            await b.close()
+    finally:
+        cleanup()
 if __name__ == "__main__":
     asyncio.run(main())
     print(f"\n{len(ok)} passed, {len(bad)} failed" + ("" if not bad else ": " + "; ".join(bad)))

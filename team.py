@@ -56,6 +56,17 @@ async def users_create(request: Request):
     teamdb.audit(u["username"], "user.create", target=username, detail={"role": role})
     return {"ok": True, "username": username, "role": role}
 
+@router.delete("/users/{username}")
+async def users_delete(username: str, request: Request):
+    """admin only, and only test logins named uit_* (used by uitest_team to clean up after itself)"""
+    u = me(request)
+    if not is_admin(u): raise HTTPException(403, "admin only")
+    if not username.startswith("uit_"): raise HTTPException(400, "only test logins (username starting with uit_) can be deleted; disable other users instead")
+    if not teamdb.get_user(username): raise HTTPException(404, "no such user")
+    teamdb.delete_user(username)
+    teamdb.audit(u["username"], "user.delete", target=username)
+    return {"ok": True}
+
 @router.patch("/users/{username}")
 async def users_update(username: str, request: Request):
     u = me(request)

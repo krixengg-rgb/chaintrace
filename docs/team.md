@@ -37,6 +37,9 @@ Each team case has a `version`. A save sends the version that was opened; if som
   (`postgresql://user:password@host:5432/dbname`). On Render: create a Render Postgres instance (or use another provider), copy its
   internal connection URL into the web service's environment as `DATABASE_URL`, and redeploy. The driver is `pg8000` (pure Python, in
   `requirements.txt`). Tables are created automatically on first use. TLS is used for non-local hosts.
+  **Note:** Render's free Postgres database expires after 30 days (it is then deleted unless upgraded to a paid plan). For a free database that
+  does not expire after 30 days, a free-tier hosted Postgres such as **Neon** or **Supabase** is recommended: create a project there, copy its
+  Postgres connection string into `DATABASE_URL`, and redeploy. (Nothing has been signed up for; this is only a recommendation.)
 - **SQLite (default, not persistent on Render free):** if `DATABASE_URL` is not set, data goes to `data/team.sqlite`
   (override with `CHAINTRACE_TEAM_DB`). On Render's free tier the disk is wiped on every restart or redeploy, so team users, team cases and
   the team audit log are **lost**. The Team panel shows a banner saying this.

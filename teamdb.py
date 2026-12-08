@@ -118,6 +118,10 @@ def create_user(username, pw, role, created_by, display_name=None):
     execute("INSERT INTO team_users (username, pw_hash, role, display_name, disabled, created, created_by) VALUES (?,?,?,?,0,?,?)",
             (username, hash_password(pw), role, display_name, int(time.time()), created_by))
 
+def delete_user(username):
+    execute("DELETE FROM team_members WHERE username=?", (username,))
+    execute("DELETE FROM team_users WHERE username=?", (username,))
+
 def update_user(username, role=None, disabled=None, pw=None):
     if role is not None: execute("UPDATE team_users SET role=? WHERE username=?", (role, username))
     if disabled is not None: execute("UPDATE team_users SET disabled=? WHERE username=?", (1 if disabled else 0, username))
