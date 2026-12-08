@@ -1,0 +1,38 @@
+{
+ "_about": "Instant-swap services (already labelled in data/swappers.json) that publicly list Monero (XMR) among the coins they swap. One source URL per row, checked 2026-12-08. A deposit into one of these services does NOT show that the payout was XMR: the payout asset is only known to the service. Leads, not evidence.",
+ "checked": "2026-12-08",
+ "services": [
+  {
+   "service": "ChangeNOW",
+   "xmr": true,
+   "src": "ChangeNOW public currencies API (ticker xmr, buy/sell true) and ChangeNOW Monero page",
+   "url": "https://changenow.io/currencies/monero"
+  },
+  {
+   "service": "FixedFloat",
+   "xmr": true,
+   "src": "FixedFloat 'Supported currencies' list (includes Monero)",
+   "url": "https://ff.io/about"
+  },
+  {
+   "service": "eXch",
+   "xmr": true,
+   "closed": "stopped accepting orders 1 May 2025",
+   "src": "SilentXMR comparison of Monero swap services (facts checked 10 Nov 2026): eXch closed 1 May 2025",
+   "url": "https://silentxmr.com/compare/"
+  },
+  {
+   "service": "Changelly",
+   "xmr": null,
+   "src": "not verified: changelly.com refused automated fetch (HTTP 403) on 2026-12-08; Changelly deposits are still listed as 'instant swapper reached' without the XMR-support note",
+   "url": "https://changelly.com/exchange/xmr"
+  }
+ ],
+ "xmr_only": [],
+ "xmr_only_note": "No XMR-only swap service address was found in the public label sets ChainTrace uses (GraphSense TagPacks, dawsbot/eth-labels, brianleect/etherscan-labels), so no address is flagged as an 'XMR-only service'.",
+ "thorchain_xmr": {
+  "status": "not live as of 2026-12-08",
+  "src": "THORChain ops status page (XMR launch steps pending: churn / keygen) and THORChain blog 5 Nov 2026",
+  "url": "https://devops.thorchain.ai/"
+ }
+}

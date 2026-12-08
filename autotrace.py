@@ -213,6 +213,10 @@ async def run(job, q, direction, max_hops, max_nodes, max_secs, min_usd, topk, s
         reasons = [f"⛔ {'root' if x['id'] == root else 'branch stopped at'} {x['id'][:12]}… {x['wording']}" for x in sanc[:4]] + reasons
         lvl = "severe" if score >= 75 else "high" if score >= 45 else "medium" if score >= 20 else "low"
     J["sanctions"] = sanc
+    try:   # v37: Monero exit flags (deterministic XMR output vs possible exit into an instant swapper) - leads, not evidence
+        import monero
+        J["monero"] = await asyncio.wait_for(monero.analyse({"nodes": list(nodes.values()), "edges": list(edges.values()), "bridges": J.get("bridges") or []}), 15)
+    except Exception as ex: J["errors"].append(f"monero flags: {type(ex).__name__}")
     J.update(nodes=list(nodes.values()), edges=list(edges.values()), paths=paths, endpoints=endpoints[:50], unresolved=len(leaves),
              stop_reason=stop, risk={"score": score, "level": lvl, "reasons": reasons[:12]}, status="done",
              progress=f"done · {len(endpoints)} endpoint(s) · {stop}", elapsed=round(time.time() - t0, 1))

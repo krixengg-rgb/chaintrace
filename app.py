@@ -484,6 +484,17 @@ async def letters_api(request: Request, fmt: str = "zip", exchange: str | None =
     return Response(b, media_type=mt, headers={"Content-Disposition": f'attachment; filename="{name}"', "X-Letters-SHA256": _h.sha256(b).hexdigest(),
         "X-Letter-Exchanges": _json.dumps(info["exchanges"], ensure_ascii=True)[:1500], "X-Audit-Head": info["audit_head"] or "",
         "Access-Control-Expose-Headers": "X-Letters-SHA256, X-Letter-Exchanges, X-Audit-Head"})
+@app.post("/api/monero")
+async def monero_api(request: Request):
+    """Monero exit flags for the case graph in the body: deterministic swaps with an XMR output ('trail ends: converted to Monero') and
+    payments into labelled instant swappers ('possible Monero exit (lead)'). Leads, not evidence."""
+    if int(request.headers.get("content-length") or 0) > 8 * 1024 * 1024: raise HTTPException(413, "case payload too large (max 8 MB)")
+    try: p = await request.json()
+    except Exception: raise HTTPException(400, "body must be JSON")
+    if not isinstance(p, dict) or not isinstance(p.get("nodes"), list) or not isinstance(p.get("edges"), list): raise HTTPException(400, "expected {nodes[], edges[]}")
+    if len(p["nodes"]) > 3000 or len(p["edges"]) > 6000: raise HTTPException(413, "graph too large (max 3000 nodes / 6000 edges)")
+    import monero
+    return await asyncio.wait_for(monero.analyse(p), 30)
 @app.post("/api/statement")
 async def statement_api(request: Request, fmt: str = "zip"):
     """DRAFT investigator witness statement (generic layout, not the official MG11) as DOCX, PDF, or a zip with both + the evidence pack
