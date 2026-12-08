@@ -7,6 +7,7 @@ const css=document.createElement('style');css.textContent=`
 body.ctpresent header,body.ctpresent .controls,body.ctpresent aside,body.ctpresent #drawer,body.ctpresent .toast{display:none!important}
 body.ctpresent #tlp,body.ctpresent #cpp,body.ctpresent #apm.on,body.ctpresent #xcm.on,body.ctpresent #cnm.on,body.ctpresent #impm.on,body.ctpresent #inm.on,body.ctpresent #ltm.on,body.ctpresent #lossm.on,body.ctpresent #mnm.on,body.ctpresent #pom.on,body.ctpresent #rptm.on,body.ctpresent #scrm.on,body.ctpresent #shm.on,body.ctpresent #stm.on,body.ctpresent #tmm.on{display:none!important}
 body.ctpresent main{padding:0}
+body.ctpresent .gtools{display:none!important}
 @media (max-width:900px){body.ctpresent,body.ctpresent main{height:100dvh;overflow:hidden}body.ctpresent main{flex:1}body.ctpresent #gwrap{flex:1;height:auto;min-height:0}}body.ctpresent #gwrap{border:0;border-radius:0}
 #pr-top{position:fixed;top:0;left:0;right:0;z-index:90;display:none;align-items:center;gap:14px;padding:10px 16px;background:rgba(7,10,18,.94);border-bottom:1px solid var(--line);font-size:18px}
 body.ctpresent #pr-top{display:flex}
@@ -96,7 +97,7 @@ function render(){
  highlight(step);
  window.CT_PRESENT={on:P.on,index:P.i,steps:P.steps.length,flows,kind:step.kind,exhibit:P.exhibit}}
 window.ctPresent=function(on=true){
- if(on&&!P.on){P.steps=buildSteps();P.i=0;P.on=true;document.body.classList.add('ctpresent');
+ if(on&&!P.on){if(!P.exhibit&&!P.exhibitFromUrl)P.exhibit=caseExhibit();P.steps=buildSteps();P.i=0;P.on=true;document.body.classList.add('ctpresent');
   try{cy.resize()}catch(e){}
   if(!P.steps.some(s=>s.kind==='flow'))toast('No fund flows on the graph to present');
   try{if(typeof ctAudit==='function')ctAudit('present.start',{flows:P.steps.filter(s=>s.kind==='flow').length})}catch(e){}}
@@ -107,7 +108,12 @@ window.ctPresent=function(on=true){
 window.ctPresentGo=d=>{if(!P.on)return;P.i=Math.max(0,Math.min(P.steps.length-1,P.i+d));render()};
 window.ctPresentJump=k=>{P.i=Math.max(0,Math.min(P.steps.length-1,k));render()};
 window.ctPresentList=()=>{P.list=!P.list;render()};
-window.ctPresentExhibit=v=>{P.exhibit=String(v||'').trim().slice(0,30);render()};
+// Exhibit reference is saved in the open case (curCase.present.exhibit, IndexedDB) so it comes back when the case is reopened.
+function caseExhibit(){try{return (typeof curCase!=='undefined'&&curCase&&curCase.present&&curCase.present.exhibit)||''}catch(e){return ''}}
+async function saveExhibit(v){try{
+  if((typeof curCase==='undefined'||!curCase)&&typeof ensureCase==='function')await ensureCase();   // no case open yet: create one so the exhibit is kept
+  if(typeof curCase!=='undefined'&&curCase){curCase.present=Object.assign({},curCase.present||{},{exhibit:v});if(typeof persist==='function')await persist();return true}}catch(e){}return false}
+window.ctPresentExhibit=v=>{P.exhibit=String(v||'').trim().slice(0,30);saveExhibit(P.exhibit);render()};
 window.ctPresentFull=()=>{try{if(document.fullscreenElement)document.exitFullscreen();else document.documentElement.requestFullscreen()}catch(e){}};
 document.addEventListener('keydown',ev=>{
  if(!P.on)return;const t=ev.target;if(t&&/input|textarea|select/i.test(t.tagName))return;
@@ -116,5 +122,17 @@ document.addEventListener('keydown',ev=>{
  else if(ev.key==='Home'){P.i=0;render()}else if(ev.key==='End'){P.i=P.steps.length-1;render()}
  else if(ev.key==='Escape'){ctPresent(false)}else if(ev.key==='f'||ev.key==='F'){ctPresentFull()}});
 const nav=(performance.getEntriesByType('navigation')[0]||{}).name||location.href;const Q=new URL(nav).searchParams;
-if(Q.get('present')==='1'){if(Q.get('exhibit'))P.exhibit=Q.get('exhibit').slice(0,30);setTimeout(()=>ctPresent(true),3500)}
+// Deep link ?present=1[&exhibit=]: start once the graph has loaded (deep-link lookup / trace / saved case finished and the
+// element count has been stable for 1.2 s), instead of a fixed delay. Gives up after 120 s and starts with whatever is on the graph.
+if(Q.get('present')==='1'){if(Q.get('exhibit')){P.exhibit=Q.get('exhibit').slice(0,30);P.exhibitFromUrl=true}
+ const wantsGraph=!!(Q.get('q')||Q.get('case')||Q.get('addrs'));const t0=Date.now();let last=-1,stableAt=Date.now();
+ const tick=()=>{let n=0,busy=false,restoringCase=false;
+  try{n=cy.elements().length}catch(e){}
+  try{busy=document.body.classList.contains('busy')}catch(e){}
+  try{restoringCase=typeof restoring!=='undefined'&&restoring}catch(e){}
+  if(n!==last){last=n;stableAt=Date.now()}
+  const ready=typeof cy!=='undefined'&&!busy&&!restoringCase&&(!wantsGraph||n>0)&&Date.now()-stableAt>1200;
+  if(ready||Date.now()-t0>120000){window.CT_PRESENT_DEEPLINK={waited_ms:Date.now()-t0,elements:n,timed_out:!ready};ctPresent(true);return}
+  setTimeout(tick,250)};
+ setTimeout(tick,300)}
 })();
