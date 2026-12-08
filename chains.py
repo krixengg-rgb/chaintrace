@@ -412,6 +412,7 @@ def sol_transfers(tx):
             unit = SOL_TOKENS.get(mt, (mt or "SPL")[:6] + "…")
             out.append((owner.get(s) or info.get("authority") or s, owner.get(d) or d, amt, unit))
     return [o for o in out if o[0] and o[1]]
+SOL_REF_PAGES = int(os.environ.get("CHAINTRACE_SOL_REF_PAGES", "3"))   # extra pages scanned when a page has only zero-movement references
 SOL_DEADLINE = float(os.environ.get("CHAINTRACE_SOL_DEADLINE", "17"))
 SOL_TOKENS = {"EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v":"USDC","Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB":"USDT",
               "So11111111111111111111111111111111111111112":"wSOL"}
@@ -788,8 +789,9 @@ async def sol_address(a, cursor=None, f=None, to=None, pages=1, limit=15):
             inf = t["account"]["data"]["parsed"]["info"]; amt = inf["tokenAmount"].get("uiAmount") or 0
             if amt: tb.append({"mint": inf["mint"], "symbol": SOL_TOKENS.get(inf["mint"]), "amount": amt})
         out["tokens"] = tb[:20]
-    edges, hist = [], []; nxt = cursor
-    for _ in range(max(1, pages)):
+    edges, hist = [], []; nxt = cursor; extra = 0; _ = -1
+    while True:
+        _ += 1
         opts = {"limit": limit}
         if nxt: opts["before"] = nxt
         sigs = await rpc(SOL, "getSignaturesForAddress", [a, opts], ttl=LONG if nxt else 600)
@@ -813,7 +815,14 @@ async def sol_address(a, cursor=None, f=None, to=None, pages=1, limit=15):
             hist.append({"tx": s["signature"], "time": t, "delta": round(next(iter(d.values()), 0), 9), "unit": next(iter(d), "SOL"),
                          "status": "error" if s.get("err") else "ok", "method": f"{len(tr)} transfer(s)"})
         if stop: nxt = None
-        if not nxt or hist: break
+        # v35: a page whose signatures only *reference* the address (no SOL / token transfer touching it, e.g. offer programs listing a hot
+        # wallet as an account) used to end paging, so busy addresses showed an empty graph. Keep going (bounded by pages and the deadline).
+        if not nxt or any(a in (e.get("source"), e.get("target")) for e in edges): break
+        if out.get("partial") or stop: break
+        if _ + 1 >= max(1, pages):
+            if extra >= SOL_REF_PAGES or time.time() - t0 > SOL_DEADLINE - 4: break
+            extra += 1
+            if extra == 1: out.setdefault("warnings", []).append("Solana: the most recent signatures only referenced this address without moving SOL or tokens; older signatures were scanned too.")
     out["nodes"], out["edges"], out["txs"] = _finish_page("sol", a, edges, hist); out["cp"] = CP_LAST[0]
     out["tx_count"] = "paged"; out["next"] = nxt
     return out

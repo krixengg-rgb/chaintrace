@@ -42,6 +42,30 @@ def norm_rules(r):
     return r
 def _eid(*xs): return hashlib.sha1("|".join(map(str, xs)).encode()).hexdigest()[:16]
 
+SOL_EXTRA_PAGES = 4      # Solana: signatures that merely reference the address (no SOL/token movement) can fill the first page
+SOL_EXTRA_LIMIT = 25
+def _moves(h):
+    return bool(h.get("delta")) and not (set(h.get("flags") or []) & NOISE)
+async def _sol_skip_references(a, d, raw, cap):
+    """If every Solana signature on the fetched page is a zero-movement reference to the watched address (e.g. programs that list it as an
+    account), keep paging back (bounded) until a page with real SOL / token movement is found, so the check does not report 'nothing new'
+    while older real transfers exist just past the first page."""
+    if any(_moves(h) for h in d.get("txs") or []) or not d.get("next"): return d
+    t0 = time.time(); extra = 0; nxt = d.get("next")
+    while nxt and extra < SOL_EXTRA_PAGES and time.time() - t0 < max(3.0, cap - 6):
+        extra += 1; r2 = {}
+        tr = chains.RAW.set(r2)
+        try: d2 = await chains.sol_address(a, cursor=nxt, limit=SOL_EXTRA_LIMIT)
+        except Exception: break
+        finally: chains.RAW.reset(tr)
+        d["txs"] = list(d.get("txs") or []) + list(d2.get("txs") or [])
+        if raw is not None: raw["edges"] = list(raw.get("edges") or []) + list(r2.get("edges") or [])
+        nxt = d2.get("next")
+        if any(_moves(h) for h in d2.get("txs") or []): break
+    d["next"] = nxt
+    if extra: d["warnings"] = list(d.get("warnings") or []) + [f"Solana: the {extra} following history page(s) were also scanned because the most recent signatures only referenced this address without moving SOL or tokens."]
+    return d
+
 async def check_one(item, cap=16.0):
     """item: {id, address, chain?, name, ref, rules, cursor?, since?} -> {id, status, cursor, events, summary, warnings}"""
     a = (item.get("address") or "").strip(); wid = item.get("id") or a
@@ -55,6 +79,7 @@ async def check_one(item, cap=16.0):
     except asyncio.TimeoutError: return {"id": wid, "status": "error", "error": f"{c} data sources too slow (>{cap:.0f}s)", "events": []}
     except Exception as e: return {"id": wid, "status": "error", "error": f"{c} upstream error: {type(e).__name__}: {str(e)[:120]}", "events": []}
     finally: chains.FRESH.reset(tf); chains.RAW.reset(tr)
+    if c == "sol": d = await _sol_skip_references(a, d, raw, cap)
     focus = d.get("address") or a; fl = focus.lower() if c in chains.EVM else focus
     same = (lambda x: (x or "").lower() == fl) if c in chains.EVM else (lambda x: x == fl)
     hist = [h for h in (d.get("txs") or []) if h.get("tx")]
