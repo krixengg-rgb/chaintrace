@@ -22,6 +22,9 @@ body.ctpresent #pr-cap{display:block}
 #pr-cap button{font-size:16px;padding:8px 14px}
 #pr-bar{flex:1;height:6px;border-radius:3px;background:rgba(255,255,255,.1);overflow:hidden;min-width:80px}#pr-bar i{display:block;height:100%;background:#8caaff}
 #pr-list{max-height:30vh;overflow:auto;margin-top:8px;font-size:14px;display:none}#pr-list.on{display:block}
+#pr-top .ltog{font-size:13px;display:inline-flex;align-items:center;gap:5px;border:1px solid var(--line);border-radius:8px;padding:3px 8px;cursor:pointer;white-space:nowrap;color:#ffd98a}
+#pr-lead{display:inline-block;font-size:14px;font-weight:700;color:#1a1200;background:#f6c945;border-radius:6px;padding:1px 8px;margin-right:8px;vertical-align:middle}
+#pr-list .ld{color:#f6c945;font-weight:700}
 #pr-list div{padding:3px 4px;border-bottom:1px solid var(--line);cursor:pointer}#pr-list div.cur{background:rgba(140,170,255,.14)}
 body.ctpresent .cy-present-dim{opacity:.18}
 @media (max-width:700px){#pr-top{font-size:14px;padding:8px 10px;gap:8px;flex-wrap:wrap}#pr-top .cav{font-size:11px;margin-left:0}#pr-cap{padding:10px 12px}#pr-cap .main{font-size:18px}#pr-cap .sub{font-size:13px}#pr-cap button{font-size:14px;padding:6px 10px}}`;
@@ -29,9 +32,9 @@ document.head.appendChild(css);
 const anchor=document.getElementById('teambtn')||document.getElementById('approvalsbtn')||document.getElementById('monerobtn');
 if(anchor){const b=document.createElement('button');b.className='btn';b.id='presentbtn';b.title='Court presentation mode: step through the fund flows in time order (read-only)';b.textContent='⚖️ Present';anchor.after(b);b.onclick=()=>ctPresent(true)}
 const top=document.createElement('div');top.id='pr-top';document.body.appendChild(top);
-try{cy.style().selector('.cy-present-dim').style({'opacity':0.15}).selector('.pr-cur').style({'opacity':1}).selector('edge.pr-cur').style({'width':6,'line-color':'#ffd166','target-arrow-color':'#ffd166'}).selector('node.pr-cur').style({'border-width':4,'border-color':'#ffd166'}).update()}catch(e){}
+try{cy.style().selector('.cy-present-dim').style({'opacity':0.15}).selector('.pr-cur').style({'opacity':1}).selector('edge.pr-cur').style({'width':6,'line-color':'#ffd166','target-arrow-color':'#ffd166'}).selector('node.pr-cur').style({'border-width':4,'border-color':'#ffd166'}).selector('.pr-lead-hidden').style({'display':'none'}).selector('edge.pr-lead-shown').style({'line-style':'dashed','line-dash-pattern':[8,5],'line-color':'#f6c945','target-arrow-color':'#f6c945'}).update()}catch(e){}
 const cap=document.createElement('div');cap.id='pr-cap';document.body.appendChild(cap);
-const P={on:false,i:0,steps:[],exhibit:''};
+const P={on:false,i:0,steps:[],exhibit:'',showLeads:false,hiddenLeads:0};
 const UKF=new Intl.DateTimeFormat('en-GB',{timeZone:'Europe/London',day:'2-digit',month:'2-digit',year:'numeric',hour:'2-digit',minute:'2-digit',second:'2-digit',timeZoneName:'short'});
 const UF=new Intl.DateTimeFormat('en-GB',{timeZone:'UTC',day:'2-digit',month:'2-digit',year:'numeric',hour:'2-digit',minute:'2-digit',second:'2-digit'});
 const both=t=>t?`${UKF.format(new Date(t*1000))} / ${UF.format(new Date(t*1000))} UTC`:'time unknown';
@@ -40,9 +43,35 @@ const shortA=a=>{a=String(a||'');return a.length>22?a.slice(0,10)+'…'+a.slice(
 function exTx(ch,tx){const b=(typeof CH!=='undefined'&&CH[ch]||{}).tx;return tx&&b?`<a target="_blank" rel="noopener" href="${b}${E(tx)}">${E(shortA(tx))}</a>`:E(shortA(tx))}
 function caseName(){try{return (typeof curCase!=='undefined'&&curCase&&curCase.name)||''}catch(e){return ''}}
 function caseRef(){try{return (typeof curCase!=='undefined'&&curCase&&curCase.report_meta&&curCase.report_meta.ref)||''}catch(e){return ''}}
+// Heuristic-lead edges: peel-chain change heuristics, inferred swap legs, heuristic bridge / swapper hops, and transfers into or out of an
+// inferred ("suggested") deposit address. Hidden from presentation steps by default; the toggle shows them, labelled as leads.
+function leadKind(e){
+ try{
+  if(!e||!e.length||!e.isEdge())return '';
+  const x=e.data('info')||{};const b=x.bridge&&typeof x.bridge==='object'?x.bridge:null;const k=[];
+  if(e.data('peel')||x.peel)k.push('peel-chain heuristic');
+  if(e.data('swapleg')==='inferred')k.push('inferred swap leg');
+  if((b&&b.method==='heuristic'))k.push('heuristic bridge / swapper hop');
+  else if(e.data('heur')||x.heuristic||x.lead||(x.flags||[]).includes('heuristic')||e.hasClass('heur'))k.push('heuristic lead');
+  const sg=e.connectedNodes().some(n=>{const i=n.data('info')||{};return !!(n.data('sugg')||i.suggested)});
+  if(sg)k.push('inferred deposit address');
+  return [...new Set(k)].join(', ');
+ }catch(err){return ''}}
+function leadEdges(){try{return cy.edges().filter(e=>!!leadKind(e))}catch(e){return null}}
+function applyLeadVisibility(){
+ try{const L=leadEdges();if(!L)return;
+  if(P.on&&!P.showLeads){L.addClass('pr-lead-hidden');
+   L.connectedNodes().forEach(n=>{const es=n.connectedEdges();if(es.length&&es.every(x=>x.hasClass('pr-lead-hidden')))n.addClass('pr-lead-hidden')})}
+  else {cy.elements().removeClass('pr-lead-hidden');
+   if(P.on&&P.showLeads)L.addClass('pr-lead-shown')}
+  if(!P.on||!P.showLeads)cy.elements().removeClass('pr-lead-shown');
+ }catch(e){}}
 function buildSteps(){
  let R=[];try{R=typeof ctTlRows==='function'?ctTlRows():[]}catch(e){R=[]}
  R=R.filter(r=>r.src&&r.dst);
+ R.forEach(r=>{r.leadKind=leadKind(cy.getElementById(r.id));r.isLead=!!r.leadKind||!!r.lead});
+ P.hiddenLeads=P.showLeads?0:R.filter(r=>r.isLead).length;
+ if(!P.showLeads)R=R.filter(r=>!r.isLead);
  const steps=[{kind:'title'}];
  R.forEach((r,k)=>steps.push({kind:'flow',r,n:k+1}));
  steps.push({kind:'end',n:R.length});
@@ -72,36 +101,42 @@ function highlight(step){
   if(step.kind==='flow'){const e=cy.getElementById(step.r.id);fitInto(e.length?e.union(e.connectedNodes()):cy.elements())}
   else fitInto(cy.elements());
  }catch(e){}}
+function leadCount(){return P.steps.filter(s=>s.kind==='flow'&&s.r.isLead).length}
 function caption(step){
  const total=P.steps.filter(s=>s.kind==='flow').length;
  if(step.kind==='title'){
   return `<div class="step">Court presentation · title</div><div class="main">${E(caseName()||'Case graph')}</div>
-   <div class="sub">${caseRef()?`Case reference: ${E(caseRef())} · `:''}${total} fund flow(s) on this graph, shown in time order. Use → / Space for the next step.</div>`}
+   <div class="sub">${caseRef()?`Case reference: ${E(caseRef())} · `:''}${total} fund flow(s) on this graph, shown in time order.${P.hiddenLeads?` ${P.hiddenLeads} heuristic-lead flow(s) hidden (use “Show leads” to include them).`:''}${P.showLeads&&leadCount()?` Includes ${leadCount()} heuristic-lead flow(s), labelled LEAD.`:''} Use → / Space for the next step.</div>`}
  if(step.kind==='end'){
   return `<div class="step">End of presentation</div><div class="main">${total} fund flow(s) presented</div>
    <div class="sub">Lead, not evidence. Labels and attributions are leads from their cited sources; corroborate before relying on them in court.</div>`}
  const r=step.r;const amt=r.amt!=null?`${num(r.amt)} ${E(r.unit||'')}`:'amount unknown';
  const usd=r.usd!=null?` · ≈ $${Math.round(r.usd).toLocaleString('en-GB')}${r.gbp!=null?` / £${Math.round(r.gbp).toLocaleString('en-GB')}`:''}`:'';
- return `<div class="step">Step ${step.n} of ${total} · ${E(both(r.t))}${r.bridge?' · cross-chain bridge hop':''}${r.lead?' · heuristic / lead':''}</div>
-  <div class="main">${E(r.sn||shortA(r.src))} → ${E(r.tn||shortA(r.dst))}: ${amt}${usd}</div>
+ return `<div class="step">Step ${step.n} of ${total} · ${E(both(r.t))}${r.bridge?' · cross-chain bridge hop':''}</div>
+  <div class="main">${r.isLead?`<span id="pr-lead">LEAD · ${E(r.leadKind||'heuristic')} · not evidence</span> `:''}${E(r.sn||shortA(r.src))} → ${E(r.tn||shortA(r.dst))}: ${amt}${usd}</div>
   <div class="sub"><span style="font-family:var(--mono,monospace)">${E(r.src)}</span> → <span style="font-family:var(--mono,monospace)">${E(r.dst)}</span>${r.tx?` · tx ${exTx(r.ch,r.tx)}`:''}${r.count>1?` · ${r.count} transfers grouped`:''}</div>`}
 function render(){
  const step=P.steps[P.i]||{kind:'title'};
  top.innerHTML=`<span class="exh">${P.exhibit?`Exhibit ${E(P.exhibit)}`:'Court presentation'}</span><span class="nm">${E(caseName()||'')}${caseRef()?` · ${E(caseRef())}`:''}</span>
-  <span class="cav">Lead, not evidence</span><button class="btn sm" onclick="ctPresentList()">☰ Steps</button><button class="btn sm" onclick="ctPresentFull()">⛶ Full screen</button><button class="btn sm" onclick="ctPresent(false)">✕ Exit</button>`;
+  <span class="cav">Lead, not evidence</span><label class="ltog" title="Heuristic leads (peel chains, inferred swaps, heuristic bridge / swapper hops, inferred deposit addresses) are hidden by default"><input type="checkbox" id="pr-leads" ${P.showLeads?'checked':''} onchange="ctPresentLeads(this.checked)"> Show leads${leadTotal()?` (${leadTotal()})`:''}</label><button class="btn sm" onclick="ctPresentList()">☰ Steps</button><button class="btn sm" onclick="ctPresentFull()">⛶ Full screen</button><button class="btn sm" onclick="ctPresent(false)">✕ Exit</button>`;
  const flows=P.steps.filter(s=>s.kind==='flow').length;const done=step.kind==='title'?0:step.kind==='end'?flows:step.n;
  cap.innerHTML=`${caption(step)}<div class="ctl"><button class="btn" onclick="ctPresentGo(-1)">◀ Previous</button><button class="btn pri" onclick="ctPresentGo(1)">Next ▶</button>
   <div id="pr-bar"><i style="width:${flows?Math.round(done/flows*100):0}%"></i></div><span class="dim" style="font-size:13px">${done}/${flows}</span>
   <label class="dim" style="font-size:13px">Exhibit <input id="pr-exh" value="${E(P.exhibit)}" placeholder="e.g. AB/3" style="width:90px;background:rgba(0,0,0,.3);border:1px solid var(--line);border-radius:6px;color:var(--txt);padding:3px 6px" onchange="ctPresentExhibit(this.value)"></label></div>
-  <div id="pr-list" class="${P.list?'on':''}">${P.steps.map((s,k)=>`<div class="${k===P.i?'cur':''}" onclick="ctPresentJump(${k})">${s.kind==='title'?'Title':s.kind==='end'?'End':`${s.n}. ${E(both(s.r.t))} · ${E(s.r.sn||shortA(s.r.src))} → ${E(s.r.tn||shortA(s.r.dst))} · ${num(s.r.amt)} ${E(s.r.unit||'')}`}</div>`).join('')}</div>`;
+  <div id="pr-list" class="${P.list?'on':''}">${P.steps.map((s,k)=>`<div class="${k===P.i?'cur':''}" onclick="ctPresentJump(${k})">${s.kind==='title'?'Title':s.kind==='end'?'End':`${s.n}. ${E(both(s.r.t))} · ${s.r.isLead?'<span class="ld">LEAD</span> ':''}${E(s.r.sn||shortA(s.r.src))} → ${E(s.r.tn||shortA(s.r.dst))} · ${num(s.r.amt)} ${E(s.r.unit||'')}`}</div>`).join('')}</div>`;
  highlight(step);
- window.CT_PRESENT={on:P.on,index:P.i,steps:P.steps.length,flows,kind:step.kind,exhibit:P.exhibit}}
+ applyLeadVisibility();
+ window.CT_PRESENT={on:P.on,index:P.i,steps:P.steps.length,flows,kind:step.kind,exhibit:P.exhibit,showLeads:P.showLeads,hiddenLeads:P.hiddenLeads,leadFlows:leadCount(),
+  leadEdgesHidden:(()=>{try{return cy.edges('.pr-lead-hidden').length}catch(e){return 0}})()}}
+function leadTotal(){try{let R=typeof ctTlRows==='function'?ctTlRows():[];return R.filter(r=>r.src&&r.dst&&(leadKind(cy.getElementById(r.id))||r.lead)).length}catch(e){return 0}}
+window.ctPresentLeads=function(on){if(!P.on)return;const cur=P.steps[P.i];const curId=cur&&cur.r?cur.r.id:null;P.showLeads=!!on;P.steps=buildSteps();
+ let k=curId?P.steps.findIndex(s=>s.r&&s.r.id===curId):-1;if(k<0)k=cur&&cur.kind==='end'?P.steps.length-1:0;P.i=k;render()};
 window.ctPresent=function(on=true){
  if(on&&!P.on){if(!P.exhibit&&!P.exhibitFromUrl)P.exhibit=caseExhibit();P.steps=buildSteps();P.i=0;P.on=true;document.body.classList.add('ctpresent');
   try{cy.resize()}catch(e){}
   if(!P.steps.some(s=>s.kind==='flow'))toast('No fund flows on the graph to present');
   try{if(typeof ctAudit==='function')ctAudit('present.start',{flows:P.steps.filter(s=>s.kind==='flow').length})}catch(e){}}
- else if(!on&&P.on){P.on=false;document.body.classList.remove('ctpresent');try{cy.elements().removeClass('cy-present-dim pr-cur')}catch(e){}
+ else if(!on&&P.on){P.on=false;document.body.classList.remove('ctpresent');try{cy.elements().removeClass('cy-present-dim pr-cur pr-lead-hidden pr-lead-shown')}catch(e){}
   if(document.fullscreenElement)document.exitFullscreen().catch(()=>{});window.CT_PRESENT={on:false};
   try{setTimeout(()=>{cy.resize();cy.fit(undefined,40)},50)}catch(e){}}
  if(P.on)render()};
