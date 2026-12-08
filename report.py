@@ -316,7 +316,7 @@ def approvals_section(pdf, AP):
                 r.cell("\n".join(f"{f['name']} – {f.get('url') or f.get('src')}" for f in d.get("drainer_flags") or []) or "–", style=LEADF if d.get("drainer_flags") else None)
                 r.cell(d.get("flag") or "")
     else: pdf.para("None found in the coverage above.", size=8)
-    if spam: pdf.para(f"{len(spam)} further outgoing transfer(s) of spam / look-alike tokens sent by other addresses (likely address poisoning) are kept separate and not listed here.", size=7.4, color=GREY)
+    if spam: pdf.para(f"{len(spam)} further zero-value, spam or look-alike token transfer(s) sent by other addresses (likely address poisoning) are kept separate and not listed here.", size=7.4, color=GREY)
     aps = [a for a in AP.get("approvals") or [] if not a.get("revoked")]
     pdf.h2(f"Approvals granted by the address, still in force at their latest event ({len(aps)})")
     if aps:

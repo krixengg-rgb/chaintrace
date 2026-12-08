@@ -121,16 +121,106 @@ async def _rpc_logs(chain, topics, budget):
     days = round(sum(hi - lo + 1 for lo, hi in wins) * bt / 86400, 1)
     return logs, f"recent blocks only: about the last {days} days ({okn}/{len(wins)} windows scanned via public RPC)"
 
+_BS_SEM = asyncio.Semaphore(2)
+BS_ETH_RPC = "https://eth.blockscout.com/api/eth-rpc"
+def _norm_rpc_log(l):
+    return {"tx": l["transactionHash"].lower(), "block": hx(l["blockNumber"]), "time": hx(l.get("blockTimestamp")) or None, "address": l["address"].lower(),
+            "topics": l.get("topics") or [], "data": l.get("data") or "0x", "logIndex": hx(l.get("logIndex")) or 0}
+async def _bs_rpc_logs(params, budget=12):
+    """Ethereum logs through Blockscout's JSON-RPC endpoint (keyless, full history). None on failure (HTTP error, JSON-RPC error, non-JSON)."""
+    try:
+        r = await asyncio.wait_for(chains.client.post(BS_ETH_RPC, json={"jsonrpc": "2.0", "id": 1, "method": "eth_getLogs",
+                                   "params": [{"fromBlock": "0x0", "toBlock": "latest", **params}]}), budget)
+        if r.status_code != 200: return None
+        d = r.json(); res = d.get("result") if isinstance(d, dict) else None
+        if isinstance(res, list): return [_norm_rpc_log(l) for l in res]
+    except Exception: pass
+    return None
 async def get_logs(chain, bs_q, rpc_topics, budget=20):
     if chain == "eth":
+        # JSON-RPC first: same data, and its failures come back fast (the legacy API can hang until the timeout)
+        if rpc_topics:
+            topics = [t for t in rpc_topics]
+            params = {"topics": topics}
+            if bs_q.get("address"): params["address"] = bs_q["address"]
+            async with _BS_SEM:
+                for i in range(2):
+                    r = await _bs_rpc_logs(params, min(budget, 12))
+                    if r is not None: return r, "full history (Blockscout JSON-RPC logs)"
+                    await asyncio.sleep(0.8 * (i + 1))
         async with _BS_SEM:
-            for i in range(3):   # Blockscout's legacy API rate-limits bursts: retry before giving up
-                r = await _bs_logs(chain, bs_q, budget)
+            for i in range(2):   # Blockscout's legacy API rate-limits bursts: retry before giving up
+                r = await _bs_logs(chain, bs_q, min(budget, 12))
                 if r is not None: return r, "full history (Blockscout logs API)"
-                await asyncio.sleep(1.5 * (i + 1))
-        return [], "Ethereum log lookup failed (Blockscout logs API unavailable after retries)"
+                await asyncio.sleep(1.0 * (i + 1))
+        return [], "Ethereum log lookup failed (Blockscout logs unavailable after retries)"
     return await _rpc_logs(chain, rpc_topics, budget)
-_BS_SEM = asyncio.Semaphore(2)
+SEL_ALL = "a22cb465"   # setApprovalForAll(address,bool)
+async def _owner_tx_approval_logs(a, pa):
+    """ApprovalForAll events emitted in transactions the owner sent whose calldata contains setApprovalForAll (directly or inside a multicall /
+    execute), read from their receipts (JSON-RPC batches of 5 on Blockscout's eth-rpc endpoint). The owner's transaction list (Blockscout v2,
+    with raw_input) is scanned for the selector first, so only a few receipts are fetched instead of dozens (which triggered rate limits).
+    Returns (logs, checked, selected, listed)."""
+    items = []; params = {"filter": "from"}
+    for _ in range(3):
+        try:
+            r = await asyncio.wait_for(chains.client.get(f"https://eth.blockscout.com/api/v2/addresses/{a}/transactions", params=params), 12)
+            d = r.json()
+        except Exception: break
+        items += d.get("items") or []
+        nx = d.get("next_page_params")
+        if not nx: break
+        params = {"filter": "from", **nx}
+    listed = len({x.get("hash") for x in items})
+    hs = list(dict.fromkeys(x["hash"].lower() for x in items if x.get("hash") and SEL_ALL in (x.get("raw_input") or "").lower()[2:]))
+    logs = []; checked = 0
+    for i in range(0, len(hs), 5):
+        part = hs[i:i + 5]; d = None
+        for attempt in range(3):
+            try:
+                r = await asyncio.wait_for(chains.client.post(BS_ETH_RPC, json=[{"jsonrpc": "2.0", "id": j, "method": "eth_getTransactionReceipt", "params": [h]} for j, h in enumerate(part)]), 15)
+                d = r.json()
+            except Exception: d = None
+            if isinstance(d, list): break
+            await asyncio.sleep(1.5 * (attempt + 1))
+        if not isinstance(d, list): continue
+        for x in d:
+            res = x.get("result") if isinstance(x, dict) else None
+            if not isinstance(res, dict): continue
+            checked += 1
+            for l in res.get("logs") or []:
+                tp = [t for t in l.get("topics") or [] if t]
+                if tp and tp[0] == T_ALL and len(tp) > 1 and a32(tp[1]) == a: logs.append(_norm_rpc_log(l))
+    return logs, checked, len(hs), listed
+async def approval_for_all_logs(chain, a, pa, seed_logs):
+    """ApprovalForAll events with owner = address. On Ethereum a global ApprovalForAll log query took 15-50 s and often failed, and one query
+    per candidate contract triggered rate limits. Instead: receipts of the owner's own transactions whose calldata contains setApprovalForAll,
+    plus the ApprovalForAll query restricted to NFT contracts seen in the address's outgoing NFT transfers. Returns (logs, coverage, note)."""
+    if chain != "eth":
+        lg, c = await get_logs(chain, {"topic0": T_ALL, "topic1": pa, "topic0_1_opr": "and"}, [T_ALL, pa]); return lg, c, None
+    logs, checked, selected, listed = await _owner_tx_approval_logs(a, pa)
+    nft_tokens = sorted({l["address"] for logs_ in seed_logs for l in logs_ for tp in [[t for t in l.get("topics") or [] if t]]
+                         if (len(tp) == 4 and tp[0] == T_TRANSFER) or tp[0] in (T_SINGLE, T_BATCH)})
+    nft_ok = 0
+    for tok in nft_tokens[:6]:
+        r = None
+        for i in range(2):
+            r = await _bs_rpc_logs({"address": tok, "topics": [T_ALL, pa]}, 10)
+            if r is not None: break
+            await asyncio.sleep(0.8)
+        if r is not None: nft_ok += 1; logs += r
+    seen = set(); out = []
+    for l in logs:
+        k = (l["tx"], l.get("logIndex"))
+        if k not in seen: seen.add(k); out.append(l)
+    note = (f"ApprovalForAll on Ethereum: {listed} transactions sent by the address were scanned for setApprovalForAll in their calldata; "
+            f"receipts checked for {checked} of {selected} such transaction(s)"
+            + (f"; ApprovalForAll logs read for {nft_ok} of {len(nft_tokens[:6])} NFT contract(s) from its outgoing NFT transfers" if nft_tokens else "")
+            + ". An ApprovalForAll submitted by another address (e.g. a relayer) on a contract with no outgoing NFT transfer could be missed.")
+    failed = checked < selected or nft_ok < len(nft_tokens[:6]) or listed == 0
+    if failed: note += " Some lookups failed (source rate-limited)."
+    cov = "full history (Blockscout)" if not failed else ("partial (some ApprovalForAll lookups failed)" if (checked or nft_ok) else "ApprovalForAll lookup failed")
+    return out, cov, note
 
 # ---------------- token metadata / tx senders ----------------
 _TOK = {}
@@ -151,6 +241,22 @@ async def token_info(chain, tok):
     return info
 
 _TX = {}
+BATCH_RPC = {"eth": "https://ethereum-rpc.publicnode.com"}
+async def tx_senders_batch(chain, hs):
+    """fill the sender cache for many txs with one JSON-RPC batch (publicnode answered a 79-tx batch in ~1.6 s; per-tx lookups took ~25 s)"""
+    u = BATCH_RPC.get(chain); hs = [h for h in dict.fromkeys(hs) if (chain, h) not in _TX]
+    if not u or not hs: return
+    for i in range(0, len(hs), 100):
+        part = hs[i:i + 100]
+        try:
+            r = await asyncio.wait_for(chains.client.post(u, json=[{"jsonrpc": "2.0", "id": j, "method": "eth_getTransactionByHash", "params": [h]} for j, h in enumerate(part)]), 20)
+            d = r.json()
+            if not isinstance(d, list): continue
+            for x in d:
+                j = x.get("id") if isinstance(x, dict) else None
+                f = ((x.get("result") or {}) if isinstance(x, dict) else {}).get("from")
+                if isinstance(j, int) and 0 <= j < len(part) and f: _TX[(chain, part[j])] = f.lower()
+        except Exception: pass
 async def tx_sender(chain, h):
     k = (chain, h)
     if k in _TX: return _TX[k]
@@ -182,7 +288,7 @@ async def analyse(chain, a, budget=40.0):
     if hit and time.time() - hit[0] < 900: return {**hit[1], "cached": True}
     r = await _analyse(chain, a, budget)
     if len(_RES) > 200: _RES.clear()
-    _RES[ck] = (time.time(), r)
+    if not r.get("incomplete"): _RES[ck] = (time.time(), r)   # never cache a partial result
     return r
 
 async def _analyse(chain, a, budget=40.0):
@@ -190,14 +296,31 @@ async def _analyse(chain, a, budget=40.0):
     if chain not in evmcfg.EVM: raise ValueError("approval tracing supports EVM chains only (Ethereum, BNB Smart Chain, Arbitrum, Base, Polygon, OP)")
     jobs = {
         "appr": get_logs(chain, {"topic0": T_APPROVAL, "topic1": pa, "topic0_1_opr": "and"}, [T_APPROVAL, pa]),
-        "all": get_logs(chain, {"topic0": T_ALL, "topic1": pa, "topic0_1_opr": "and"}, [T_ALL, pa]),
         "p2": get_logs(chain, {"address": PERMIT2, "topic0": T_P2_PERMIT, "topic1": pa, "topic0_1_opr": "and"}, [T_P2_PERMIT, pa]),
         "out": get_logs(chain, {"topic0": T_TRANSFER, "topic1": pa, "topic0_1_opr": "and"}, [T_TRANSFER, pa]),
         "s_out": get_logs(chain, {"topic0": T_SINGLE, "topic2": pa, "topic0_2_opr": "and"}, [T_SINGLE, None, pa]),
         "b_out": get_logs(chain, {"topic0": T_BATCH, "topic2": pa, "topic0_2_opr": "and"}, [T_BATCH, None, pa]),
     }
-    res = dict(zip(jobs, await asyncio.gather(*jobs.values())))
+    _vals = await asyncio.gather(*jobs.values())
+    res = dict(zip(jobs, _vals))
+    _all, _allc, _allnote = await approval_for_all_logs(chain, a, pa, [v[0] for v in _vals])
+    res["all"] = (_all, _allc)
+    if _allnote: notes.append(_allnote)
+    _lab = {"appr": "Approval", "all": "ApprovalForAll", "p2": "Permit2 Permit", "out": "outgoing token transfers", "s_out": "ERC-1155 TransferSingle", "b_out": "ERC-1155 TransferBatch"}
+    _failed = [_lab[k] for k, (lg, c) in res.items() if "failed" in (c or "")]
+    if _allnote and "failed" in _allnote: _failed.append("some ApprovalForAll candidates")
+    incomplete = bool(_failed)
+    if incomplete: notes.append("Incomplete: the log lookup failed for " + ", ".join(_failed) + " (source rate-limited or unavailable); retry in a minute.")
     for k, (lg, c) in res.items(): cov[k] = c
+    # JSON-RPC logs carry no block timestamp: fill it for the few approval events (needed for the approval -> drain delay)
+    TK = ("appr", "all", "p2", "out", "s_out", "b_out")
+    miss = sorted({l["block"] for k in TK for l in res[k][0] if l.get("block") and not l.get("time")}, reverse=True)[:150]
+    if miss:
+        tsl = await asyncio.gather(*[chains.block_ts(chain, b) for b in miss], return_exceptions=True)
+        bts = {b: t for b, t in zip(miss, tsl) if isinstance(t, int)}
+        for k in TK:
+            for l in res[k][0]:
+                if not l.get("time") and l.get("block") in bts: l["time"] = bts[l["block"]]
     approvals = []
     for l in res["appr"][0]:
         tp = [t for t in l["topics"] if t]
@@ -242,6 +365,7 @@ async def _analyse(chain, a, budget=40.0):
     sem = asyncio.Semaphore(4)
     async def _snd(h):
         async with sem: return await tx_sender(chain, h)
+    await tx_senders_batch(chain, txs[:80])
     senders = dict(zip(txs[:80], await asyncio.gather(*[_snd(h) for h in txs[:80]])))
     toks = sorted({x["token"] for x in approvals + outs if x.get("token")})
     tinfo = dict(zip(toks, await asyncio.gather(*[token_info(chain, t) for t in toks[:40]])))
@@ -289,8 +413,10 @@ async def _analyse(chain, a, budget=40.0):
         if d.get("approval"): fl += [dict(x, role="approved spender/operator") for x in drainer_flags(chain, d["approval"].get("spender"))]
         seen = set(); d["drainer_flags"] = [x for x in fl if not ((x["name"], x["url"]) in seen or seen.add((x["name"], x["url"])))]
         base = f"{d['standard']} moved out by a transaction sent by {d.get('tx_sender') or 'an unknown address'} (not the owner)"
-        if d.get("spam_token"):
-            d["category"] = "spam"; d["flag"] = base + " – spam / look-alike token (likely address poisoning)"
+        zero = d.get("standard") == "ERC-20" and d.get("amount_raw") is not None and int(d["amount_raw"]) == 0
+        if d.get("spam_token") or (zero and not d["drainer_flags"]):
+            d["category"] = "spam"
+            d["flag"] = base + (" – zero-value transfer of a real token (likely address poisoning)" if zero and not d.get("spam_token") else " – spam / look-alike token (likely address poisoning)")
         elif d["drainer_flags"]:
             d["category"] = "documented_drainer"; d["flag"] = base + (" using an earlier " + d["approval"]["kind"] if d.get("approval") else "") + " – documented drainer address involved"
         else:
@@ -303,13 +429,32 @@ async def _analyse(chain, a, budget=40.0):
     ranked = sorted(drains, key=lambda d: (not d.get("drainer_flags"), d["standard"] == "ERC-20", bool(d.get("spam_token"))))
     for d in ranked:
         if d["to"] not in recips and not d.get("spam_token"): recips.append(d["to"])
-    for rc in recips[:2]:
+    doc_rc = [r for r in recips if drainer_flags(chain, r)]
+    for rc in (doc_rc[:2] if doc_rc else recips[:1]):   # documented-drainer recipients first; otherwise only the top recipient (busy addresses are slow)
         pr = pad(rc)
-        lg, _c = await get_logs(chain, {"topic0": T_TRANSFER, "topic1": pr, "topic0_1_opr": "and"}, [T_TRANSFER, pr], budget=15)
+        lg = None
+        dblocks0 = [d["block"] for d in drains if d["to"] == rc and d.get("block")]
+        if chain == "eth" and dblocks0:   # account tokentx limited to the ~1 day window: fast and reliable (full-history log queries on busy addresses timed out)
+            for attempt in range(3):
+              try:
+                r = await asyncio.wait_for(chains.client.get("https://eth.blockscout.com/api", params={"module": "account", "action": "tokentx", "address": rc,
+                                           "startblock": min(dblocks0), "endblock": min(dblocks0) + 7200, "sort": "asc"}), 15)
+                res = r.json().get("result")
+                if isinstance(res, list): break
+              except Exception: res = None
+              await asyncio.sleep(1.2 * (attempt + 1))
+            try:
+                if isinstance(res, list):
+                    lg = [{"tx": t["hash"].lower(), "block": int(t["blockNumber"]), "time": int(t["timeStamp"]), "address": t["contractAddress"].lower(),
+                           "topics": [T_TRANSFER, pad(t["from"]), pad(t["to"])], "data": hex(int(t.get("value") or 0))}
+                          for t in res if (t.get("from") or "").lower() == rc and t.get("to")]
+            except Exception: lg = None
+        if lg is None:
+            lg, _c = await get_logs(chain, {"topic0": T_TRANSFER, "topic1": pr, "topic0_1_opr": "and"}, [T_TRANSFER, pr], budget=15)
         dblocks = [d["block"] for d in drains if d["to"] == rc and d.get("block")]
         b0 = min(dblocks) if dblocks else 0
         t_drain = min([d["time"] for d in drains if d["to"] == rc and d.get("time")] or [0])
-        cand = [l for l in lg if l["block"] and b0 <= l["block"] <= b0 + 7200 * (12 if chain == "eth" else 1)]
+        cand = [l for l in lg if l["block"] and b0 <= l["block"] <= b0 + 7200]
         rows = []; spoof = 0
         for l in cand:
             tp = [t for t in l["topics"] if t]
@@ -350,6 +495,17 @@ async def _analyse(chain, a, budget=40.0):
             splits.append({"from": rc, "unit": unit, "total": round(tot, 8), "parts": parts, "transfers": rs[:20], "spoofed_token_transfers_dropped": spoof,
                            "note": "Outgoing transfers from the address that received the drained assets, within ~1 day of the drain. A split into a few shares can match a drainer kit's fee split, "
                                    "but can also be unrelated payments: lead only."})
+    # splits whose recipients include a documented drainer address first; splits into labelled protocol contracts (swaps) are marked
+    for sp in splits:
+        sp["documented_drainer_recipient"] = any(p.get("drainer_flags") for p in sp["parts"])
+        big = [p for p in sp["parts"] if (p.get("share") or 0) >= 0.01]
+        sp["swap_like"] = any(p.get("known_protocol") for p in big)
+        if sp["swap_like"] and not sp["documented_drainer_recipient"]:
+            sp["note"] = ("Includes transfers to labelled protocol contracts (e.g. a DEX pool manager), so this looks like swaps / conversions rather than a "
+                          "drainer fee split: lead only.")
+    splits.sort(key=lambda sp: (not sp["documented_drainer_recipient"], sp["swap_like"]))
+    _rank = {"documented_drainer": 0, "third_party": 1, "spam": 2}
+    drains.sort(key=lambda d: (_rank.get(d.get("category"), 3), d.get("standard") == "ERC-20", -(d.get("block") or 0)))
     # graph fragment
     nodes, edges = {}, {}
     def nid(x): return x if chain == "eth" else evmcfg.nid(chain, x)
@@ -391,4 +547,4 @@ async def _analyse(chain, a, budget=40.0):
                        "drainer_flagged": sum(1 for x in approvals + drains if x.get("drainer_flags")),
                        "drain_categories": {k: sum(1 for d in drains if d.get("category") == k) for k in ("documented_drainer", "third_party", "spam")}},
             "coverage": coverage, "notes": notes, "lead": LEAD, "documented_cases": [c for c in documented().get("cases", []) if c.get("victim", "").lower() == a],
-            "graph": {"nodes": list(nodes.values()), "edges": list(edges.values())}, "elapsed": round(time.time() - t0, 1)}
+            "graph": {"nodes": list(nodes.values()), "edges": list(edges.values())}, "incomplete": incomplete, "elapsed": round(time.time() - t0, 1)}
